@@ -11,9 +11,14 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
+import android.view.Window
+import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
+import android.widget.FrameLayout
 import androidx.core.content.ContextCompat
 import io.flutter.embedding.android.FlutterView
 import io.flutter.embedding.engine.FlutterEngine
@@ -44,10 +49,12 @@ class GemmaKeyboardService : InputMethodService() {
         const val SAMPLE_RATE = 16000
         const val CHANNEL_CONFIG = AudioFormat.CHANNEL_IN_MONO
         const val AUDIO_FORMAT = AudioFormat.ENCODING_PCM_16BIT
+        private const val KEYBOARD_HEIGHT_DP = 280
     }
 
     private lateinit var flutterEngine: FlutterEngine
     private lateinit var flutterView: FlutterView
+    private var container: FrameLayout? = null
     private var textChannel: MethodChannel? = null
     private var audioChannel: MethodChannel? = null
 
@@ -58,6 +65,8 @@ class GemmaKeyboardService : InputMethodService() {
 
     override fun onCreate() {
         super.onCreate()
+        window.window?.setBackgroundDrawableResource(android.R.color.transparent)
+
         // Build a Flutter engine dedicated to the keyboard. We run the
         // standard `main` entrypoint (the same one the host app uses)
         // and have the Dart side ask the [MODE_CHANNEL] which widget tree
@@ -83,50 +92,124 @@ class GemmaKeyboardService : InputMethodService() {
     }
 
     override fun onCreateInputView(): View {
-        // Wrap the FlutterView in a FrameLayout anchored to the bottom of
-        // the IME window. Without BOTTOM gravity, the FrameLayout sits at
-        // the top of the screen and our keyboard renders up there.
-        val heightPx = dp(280)
-        val container = android.widget.FrameLayout(this).apply {
-            layoutParams = android.widget.FrameLayout.LayoutParams(
-                android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
+        val heightPx = keyboardHeightPx()
+        val existing = container
+        if (existing != null) {
+            if (::flutterView.isInitialized) {
+                flutterView.detachFromFlutterEngine()
+                flutterView.attachToFlutterEngine(flutterEngine)
+            }
+            applyKeyboardHeight(existing)
+            wireChannels()
+            return existing
+        }
+
+        val box = FrameLayout(this).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
                 heightPx,
-                android.view.Gravity.BOTTOM
+                Gravity.BOTTOM
             )
-            setBackgroundColor(0xFF1B1B1F.toInt())
+            minimumHeight = heightPx
+            setBackgroundColor(0x00000000)
         }
 
         flutterView = FlutterView(this).also { v ->
-            v.layoutParams = android.widget.FrameLayout.LayoutParams(
-                android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
-                android.widget.FrameLayout.LayoutParams.MATCH_PARENT
+            v.layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                heightPx
             )
             v.attachToFlutterEngine(flutterEngine)
         }
-        container.addView(flutterView)
+        box.addView(flutterView)
+        container = box
 
-        // Wire up the method channels after the engine is up.
+        wireChannels()
+        return box
+    }
+
+    override fun setInputView(view: View?) {
+        super.setInputView(view)
+        // InputMethodService.addView() overwrites LayoutParams to
+        // MATCH_PARENT x WRAP_CONTENT. Restore the exact height so
+        // WRAP_CONTENT does not expand to the full screen.
+        applyKeyboardHeight(view)
+    }
+
+    override fun onConfigureWindow(win: Window?, isFullscreen: Boolean, isCandidatesOnly: Boolean) {
+        super.onConfigureWindow(win, isFullscreen, isCandidatesOnly)
+        win ?: return
+        val lp = win.attributes
+        lp.width = WindowManager.LayoutParams.MATCH_PARENT
+        lp.height = WindowManager.LayoutParams.WRAP_CONTENT
+        lp.gravity = Gravity.BOTTOM
+        win.attributes = lp
+    }
+
+    private fun applyKeyboardHeight(view: View?) {
+        val h = keyboardHeightPx()
+        view?.let {
+            val lp = it.layoutParams ?: FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                h
+            )
+            lp.width = ViewGroup.LayoutParams.MATCH_PARENT
+            lp.height = h
+            it.layoutParams = lp
+            it.minimumHeight = h
+        }
+        if (::flutterView.isInitialized) {
+            flutterView.layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                h
+            )
+        }
+        container?.minimumHeight = h
+    }
+
+    private fun keyboardHeightPx(): Int = dp(KEYBOARD_HEIGHT_DP)
+
+    private fun wireChannels() {
         textChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, TEXT_CHANNEL)
             .apply { setMethodCallHandler(::onTextMethodCall) }
 
         audioChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, AUDIO_CHANNEL)
             .apply { setMethodCallHandler(::onAudioMethodCall) }
-
-        return container
     }
 
     override fun onComputeInsets(outInsets: Insets) {
         super.onComputeInsets(outInsets)
-        val screenHeight = resources.displayMetrics.heightPixels
-        val keyboardHeight = dp(280)
-        // The IME window sits on top of the app window. We want the OS
-        // to think our visible content starts at (screenHeight - keyboardHeight)
-        // and that everything below that line is the keyboard.
-        val top = screenHeight - keyboardHeight
+        val loc = IntArray(2)
+        container?.getLocationInWindow(loc)
+        val topInWindow = loc[1]
+        val containerH = container?.height ?: 0
+        // WRAP_CONTENT window sits at the bottom -> top is 0 and the
+        // whole IME window is the keyboard. A leftover fullscreen
+        // window still reports a large top; only that strip is covered.
+        val top = if (topInWindow > 0) topInWindow else 0
         outInsets.contentTopInsets = top
         outInsets.visibleTopInsets = top
-        outInsets.touchableInsets = Insets.TOUCHABLE_INSETS_REGION
-        outInsets.touchableRegion.set(0, top, resources.displayMetrics.widthPixels, screenHeight)
+        if (top > 0) {
+            val screenW = resources.displayMetrics.widthPixels
+            val screenH = resources.displayMetrics.heightPixels
+            outInsets.touchableInsets = Insets.TOUCHABLE_INSETS_REGION
+            outInsets.touchableRegion.set(0, top, screenW, screenH)
+        } else {
+            outInsets.touchableInsets = Insets.TOUCHABLE_INSETS_FRAME
+        }
+        if (top == 0 && containerH > keyboardHeightPx() * 2) {
+            val screenH = resources.displayMetrics.heightPixels
+            val fallbackTop = (screenH - keyboardHeightPx()).coerceAtLeast(0)
+            outInsets.contentTopInsets = fallbackTop
+            outInsets.visibleTopInsets = fallbackTop
+            outInsets.touchableInsets = Insets.TOUCHABLE_INSETS_REGION
+            outInsets.touchableRegion.set(
+                0,
+                fallbackTop,
+                resources.displayMetrics.widthPixels,
+                screenH
+            )
+        }
     }
 
     override fun onEvaluateFullscreenMode(): Boolean = false
@@ -135,6 +218,7 @@ class GemmaKeyboardService : InputMethodService() {
 
     override fun onStartInputView(editorInfo: EditorInfo?, restarting: Boolean) {
         super.onStartInputView(editorInfo, restarting)
+        applyKeyboardHeight(container)
         textChannel?.invokeMethod("onStartInput", mapOf(
             "hint" to editorInfo?.hintText?.toString(),
             "inputType" to (editorInfo?.inputType ?: 0)
@@ -152,8 +236,12 @@ class GemmaKeyboardService : InputMethodService() {
         audioChannel?.setMethodCallHandler(null)
         textChannel = null
         audioChannel = null
-        flutterView.detachFromFlutterEngine()
-        flutterEngine.destroy()
+        if (::flutterView.isInitialized) {
+            flutterView.detachFromFlutterEngine()
+        }
+        if (::flutterEngine.isInitialized) {
+            flutterEngine.destroy()
+        }
         super.onDestroy()
     }
 
