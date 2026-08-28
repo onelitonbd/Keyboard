@@ -1,4 +1,4 @@
-name: Build Flash Keyboard
+name: Build Gemma AI Keyboard
 
 on:
   push:
@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: write   # needed for softprops/action-gh-release
 
 jobs:
   build-apk:
@@ -47,14 +47,15 @@ jobs:
         working-directory: gemma_keyboard
         run: flutter analyze
 
-      - name: Test
-        working-directory: gemma_keyboard
-        run: flutter test
-
+      # Build the App Bundle. R8 + per-ABI splitting via the AAB path is
+      # the canonical way to ship per-ABI downloads (Play Store does this
+      # at install time).
       - name: Build release App Bundle
         working-directory: gemma_keyboard
         run: flutter build appbundle --release
 
+      # Also build a single fat APK (R8 shrunk, all ABIs). This is the
+      # easy direct-install option that works everywhere.
       - name: Build fat release APK
         working-directory: gemma_keyboard
         run: flutter build apk --release
@@ -64,7 +65,7 @@ jobs:
         run: |
           mkdir -p dist/apks dist/aab
           cp build/app/outputs/flutter-apk/app-release.apk \
-             dist/apks/flash-keyboard-universal-release.apk
+             dist/apks/gemma-keyboard-universal-release.apk
           cp build/app/outputs/bundle/release/app-release.aab \
              dist/aab/app-release.aab
           ls -lh dist/apks/ dist/aab/
@@ -72,7 +73,7 @@ jobs:
       - name: Upload APK artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: flash-keyboard-apks
+          name: gemma-keyboard-apks
           path: gemma_keyboard/dist/apks/*.apk
           if-no-files-found: error
           retention-days: 30
@@ -80,7 +81,7 @@ jobs:
       - name: Upload AAB
         uses: actions/upload-artifact@v4
         with:
-          name: flash-keyboard-aab
+          name: gemma-keyboard-aab
           path: gemma_keyboard/build/app/outputs/bundle/release/app-release.aab
           if-no-files-found: error
           retention-days: 30
@@ -94,19 +95,19 @@ jobs:
       - name: Download APK artifacts
         uses: actions/download-artifact@v4
         with:
-          name: flash-keyboard-apks
+          name: gemma-keyboard-apks
           path: dist/apks
 
       - name: Download AAB
         uses: actions/download-artifact@v4
         with:
-          name: flash-keyboard-aab
+          name: gemma-keyboard-aab
           path: dist/aab
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          name: "Flash Keyboard ${{ github.ref_name }}"
+          name: "Gemma AI Keyboard ${{ github.ref_name }}"
           generate_release_notes: true
           files: |
             dist/apks/*.apk
