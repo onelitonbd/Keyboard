@@ -132,6 +132,7 @@ class _KeyboardViewState extends State<KeyboardView> {
         padding: EdgeInsets.only(bottom: bottom > 0 ? bottom : 6),
         child: Column(
           mainAxisSize: MainAxisSize.min,
+          mainAxisAlignment: MainAxisAlignment.end,
           children: [
             _toolbar(theme),
             Stack(

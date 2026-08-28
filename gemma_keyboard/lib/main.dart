@@ -83,25 +83,40 @@ class _ImeAppState extends State<_ImeApp> {
     if (_error != null) {
       return Material(
         color: const Color(0xFF1F1F1F),
-        child: Center(
-          child: Text(
-            _error!,
-            style: const TextStyle(color: Colors.white70, fontSize: 12),
+        child: SizedBox(
+          height: 48,
+          child: Center(
+            child: Text(
+              _error!,
+              style: const TextStyle(color: Colors.white70, fontSize: 12),
+            ),
           ),
         ),
       );
     }
     if (_controller == null) {
-      return const Material(
-        color: Color(0xFF1F1F1F),
-        child: SizedBox.shrink(),
-      );
+      return const SizedBox.shrink();
     }
+    // Transparent MaterialApp so a leftover full-size FlutterView does not
+    // paint a full-screen panel. KeyboardView draws only its own strip.
     return MaterialApp(
       debugShowCheckedModeBanner: false,
-      theme: ThemeData.light(useMaterial3: true),
-      darkTheme: ThemeData.dark(useMaterial3: true),
+      color: Colors.transparent,
+      theme: ThemeData.light(useMaterial3: true).copyWith(
+        canvasColor: Colors.transparent,
+        scaffoldBackgroundColor: Colors.transparent,
+      ),
+      darkTheme: ThemeData.dark(useMaterial3: true).copyWith(
+        canvasColor: Colors.transparent,
+        scaffoldBackgroundColor: Colors.transparent,
+      ),
       themeMode: ThemeMode.system,
+      builder: (context, child) {
+        return Align(
+          alignment: Alignment.bottomCenter,
+          child: child ?? const SizedBox.shrink(),
+        );
+      },
       home: KeyboardView(controller: _controller!),
     );
   }

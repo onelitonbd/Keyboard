@@ -13,6 +13,9 @@ import android.os.SystemClock
 import android.util.Log
 import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
+import android.view.Window
+import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.FrameLayout
@@ -80,32 +83,41 @@ class FlashKeyboardService : InputMethodService() {
             DartExecutor.DartEntrypoint.createDefault()
         )
         flutterEngine.lifecycleChannel.appIsResumed()
+        window.window?.setBackgroundDrawableResource(android.R.color.transparent)
     }
 
+    /**
+     * FlutterView measures itself to the max constraint when height is
+     * MATCH_PARENT, which makes a WRAP_CONTENT IME window grow to the
+     * whole screen. Pin both the container and the FlutterView to an
+     * exact pixel height so the IME stays a bottom strip like Gboard.
+     */
     override fun onCreateInputView(): View {
+        val heightPx = keyboardHeightPx()
         val existing = container
         if (existing != null) {
             if (::flutterView.isInitialized) {
                 flutterView.detachFromFlutterEngine()
                 flutterView.attachToFlutterEngine(flutterEngine)
             }
+            applyKeyboardHeight(existing)
             wireChannels()
             return existing
         }
 
-        val heightPx = dp(KEYBOARD_HEIGHT_DP)
         val box = FrameLayout(this).apply {
             layoutParams = FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
                 heightPx,
                 Gravity.BOTTOM
             )
-            setBackgroundColor(0xFF1F1F1F.toInt())
+            minimumHeight = heightPx
+            setBackgroundColor(0x00000000)
         }
         flutterView = FlutterView(this).also { v ->
             v.layoutParams = FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.MATCH_PARENT
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                heightPx
             )
             v.attachToFlutterEngine(flutterEngine)
         }
@@ -114,6 +126,49 @@ class FlashKeyboardService : InputMethodService() {
         wireChannels()
         return box
     }
+
+    override fun setInputView(view: View?) {
+        super.setInputView(view)
+        // InputMethodService.addView() overwrites LayoutParams to
+        // MATCH_PARENT × WRAP_CONTENT. Restore the exact height so
+        // WRAP_CONTENT does not expand to the screen.
+        applyKeyboardHeight(view)
+    }
+
+    override fun onConfigureWindow(win: Window?, isFullscreen: Boolean, isCandidatesOnly: Boolean) {
+        super.onConfigureWindow(win, isFullscreen, isCandidatesOnly)
+        win ?: return
+        val lp = win.attributes
+        lp.width = WindowManager.LayoutParams.MATCH_PARENT
+        lp.height = WindowManager.LayoutParams.WRAP_CONTENT
+        lp.gravity = Gravity.BOTTOM
+        win.attributes = lp
+    }
+
+    override fun onCreateCandidatesView(): View? = null
+
+    private fun applyKeyboardHeight(view: View?) {
+        val h = keyboardHeightPx()
+        view?.let {
+            val lp = it.layoutParams ?: FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                h
+            )
+            lp.width = ViewGroup.LayoutParams.MATCH_PARENT
+            lp.height = h
+            it.layoutParams = lp
+            it.minimumHeight = h
+        }
+        if (::flutterView.isInitialized) {
+            flutterView.layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                h
+            )
+        }
+        container?.minimumHeight = h
+    }
+
+    private fun keyboardHeightPx(): Int = dp(KEYBOARD_HEIGHT_DP)
 
     private fun wireChannels() {
         textChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, TEXT_CHANNEL)
@@ -124,18 +179,37 @@ class FlashKeyboardService : InputMethodService() {
 
     override fun onComputeInsets(outInsets: Insets) {
         super.onComputeInsets(outInsets)
-        val keyboardHeight = container?.height?.takeIf { it > 0 } ?: dp(KEYBOARD_HEIGHT_DP)
-        val screenHeight = resources.displayMetrics.heightPixels
-        val top = screenHeight - keyboardHeight
+        val loc = IntArray(2)
+        (container ?: inputView)?.getLocationInWindow(loc)
+        val topInWindow = loc[1]
+        val containerH = container?.height ?: 0
+        // WRAP_CONTENT window sits at the bottom → top is 0 and the
+        // whole IME window is the keyboard. A leftover fullscreen
+        // window still reports a large top; only that strip is covered.
+        val top = if (topInWindow > 0) topInWindow else 0
         outInsets.contentTopInsets = top
         outInsets.visibleTopInsets = top
-        outInsets.touchableInsets = Insets.TOUCHABLE_INSETS_REGION
-        outInsets.touchableRegion.set(
-            0,
-            top,
-            resources.displayMetrics.widthPixels,
-            screenHeight
-        )
+        if (top > 0) {
+            val screenW = resources.displayMetrics.widthPixels
+            val screenH = resources.displayMetrics.heightPixels
+            outInsets.touchableInsets = Insets.TOUCHABLE_INSETS_REGION
+            outInsets.touchableRegion.set(0, top, screenW, screenH)
+        } else {
+            outInsets.touchableInsets = Insets.TOUCHABLE_INSETS_FRAME
+        }
+        if (top == 0 && containerH > keyboardHeightPx() * 2) {
+            val screenH = resources.displayMetrics.heightPixels
+            val fallbackTop = (screenH - keyboardHeightPx()).coerceAtLeast(0)
+            outInsets.contentTopInsets = fallbackTop
+            outInsets.visibleTopInsets = fallbackTop
+            outInsets.touchableInsets = Insets.TOUCHABLE_INSETS_REGION
+            outInsets.touchableRegion.set(
+                0,
+                fallbackTop,
+                resources.displayMetrics.widthPixels,
+                screenH
+            )
+        }
     }
 
     override fun onEvaluateFullscreenMode(): Boolean = false
@@ -144,6 +218,7 @@ class FlashKeyboardService : InputMethodService() {
 
     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
         super.onStartInputView(info, restarting)
+        applyKeyboardHeight(container ?: inputView)
         flutterEngine.lifecycleChannel.appIsResumed()
         textChannel?.invokeMethod(
             "onStartInput",
