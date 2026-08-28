@@ -1,7 +1,7 @@
 name: gemma_keyboard
-description: "Gemma AI Keyboard - a custom Android keyboard with voice-to-text powered by Gemini Live + Gemma."
-publish_to: 'none'
-version: 0.1.0+1
+description: Gboard-style Android keyboard with voice typing via Gemini 3.1 Flash-Lite.
+publish_to: "none"
+version: 0.2.0+2
 
 environment:
   sdk: ^3.6.0
@@ -9,14 +9,8 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
-
-  # WebSocket client for the Gemini Live API.
-  web_socket_channel: ^3.0.1
-  # Standard HTTP for the optional Gemma refinement call.
   http: ^1.2.2
-  # Local persistence for the API key and settings.
   shared_preferences: ^2.3.3
-  # Permission handling for the microphone.
   permission_handler: ^11.3.1
   cupertino_icons: ^1.0.8
 

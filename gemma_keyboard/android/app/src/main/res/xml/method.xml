@@ -7,6 +7,10 @@
         android:languageTag="en"
         android:imeSubtypeMode="keyboard" />
     <subtype
+        android:label="@string/subtype_bn"
+        android:languageTag="bn"
+        android:imeSubtypeMode="keyboard" />
+    <subtype
         android:label="@string/subtype_generic"
         android:imeSubtypeMode="keyboard" />
 </input-method>
