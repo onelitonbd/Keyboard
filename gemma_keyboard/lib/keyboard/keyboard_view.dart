@@ -1,11 +1,15 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+
+import 'ime_theme.dart';
+import 'key_cap.dart';
 import 'keyboard_controller.dart';
 import 'keys.dart';
+import 'voice_panel.dart';
 
-/// The keyboard UI. Mirrors a Gboard-like 3-page layout (letters / digits /
-/// symbols) plus a row of function keys (globe, comma, space, period, mic,
-/// enter). The mic button is what triggers Gemini Live transcription.
+/// Gboard-like 4-row keyboard plus a toolbar (language + mic).
 class KeyboardView extends StatefulWidget {
   final KeyboardController controller;
   const KeyboardView({super.key, required this.controller});
@@ -17,375 +21,543 @@ class KeyboardView extends StatefulWidget {
 class _KeyboardViewState extends State<KeyboardView> {
   KeyboardPage _page = KeyboardPage.letters;
   bool _shift = true;
-  bool _capsLock = false;
-  late VoidCallback _ctrlListener;
+  bool _caps = false;
+  bool _lastWasSpace = false;
+  List<String> _alts = const [];
+  Timer? _backspaceRepeat;
+  late final VoidCallback _listener;
+
+  KeyboardController get c => widget.controller;
 
   @override
   void initState() {
     super.initState();
-    _ctrlListener = () => setState(() {});
-    widget.controller.addListener(_ctrlListener);
+    _listener = () => setState(() {});
+    c.addListener(_listener);
   }
 
   @override
   void dispose() {
-    widget.controller.removeListener(_ctrlListener);
+    _backspaceRepeat?.cancel();
+    c.removeListener(_listener);
     super.dispose();
   }
 
-  void _type(String s) {
-    final t = _shift ? s.toUpperCase() : s;
-    widget.controller.commit(t);
-    if (_shift && !_capsLock) setState(() => _shift = false);
+  String _shown(String key) {
+    if (_page != KeyboardPage.letters) return key;
+    if (key.length == 1 && _isLetter(key)) {
+      return _shift ? key.toUpperCase() : key;
+    }
+    return key;
+  }
+
+  bool _isLetter(String s) =>
+      s.length == 1 &&
+      s.toLowerCase() != s.toUpperCase();
+
+  void _type(String raw) {
+    final text = _shown(raw);
+    c.commit(text);
+    _lastWasSpace = false;
+    setState(() {
+      _alts = const [];
+      if (_shift && !_caps) _shift = false;
+      if (text == '.' || text == '!' || text == '?' || text == '।') {
+        _shift = true;
+      }
+    });
+  }
+
+  void _space() {
+    if (c.settings.doubleSpacePeriod && _lastWasSpace) {
+      c.deleteBackward();
+      c.commit('. ');
+      _lastWasSpace = false;
+      setState(() => _shift = true);
+      HapticFeedback.selectionClick();
+      return;
+    }
+    c.commit(' ');
+    _lastWasSpace = true;
+    setState(() => _alts = const []);
     HapticFeedback.selectionClick();
   }
 
-  void _setPage(KeyboardPage p) {
-    setState(() => _page = p);
+  void _toggleShift() {
+    setState(() {
+      if (_caps) {
+        _caps = false;
+        _shift = false;
+      } else if (_shift) {
+        _caps = true;
+      } else {
+        _shift = true;
+      }
+    });
+  }
+
+  void _showAlts(String key) {
+    final list = KeyDefinitions.altsFor(key, shift: _shift);
+    setState(() => _alts = list);
+  }
+
+  Future<void> _onMic() async {
+    if (c.voiceActive || c.voiceState == VoiceStatus.listening) {
+      await c.stopVoice();
+    } else if (c.voiceState == VoiceStatus.processing) {
+      return;
+    } else {
+      await c.startVoice();
+    }
+  }
+
+  void _startBackspaceRepeat() {
+    _backspaceRepeat?.cancel();
+    _backspaceRepeat = Timer.periodic(const Duration(milliseconds: 55), (_) {
+      c.deleteBackward();
+    });
   }
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      color: const Color(0xFF101014),
-      child: SafeArea(
-        top: false,
+    final theme = ImeTheme.of(context);
+    final bottom = MediaQuery.viewPaddingOf(context).bottom;
+    final showVoice = c.voiceState == VoiceStatus.listening ||
+        c.voiceState == VoiceStatus.connecting ||
+        c.voiceState == VoiceStatus.processing;
+
+    return Material(
+      color: theme.background,
+      child: Padding(
+        padding: EdgeInsets.only(bottom: bottom > 0 ? bottom : 6),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            _buildInterimBar(),
-            _buildRows(),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildInterimBar() {
-    final s = widget.controller.voiceState;
-    final text = widget.controller.partial;
-    if (s == VoiceStatus.idle && text.isEmpty) return const SizedBox.shrink();
-    final color = switch (s) {
-      VoiceStatus.listening => Colors.greenAccent,
-      VoiceStatus.processing => Colors.amberAccent,
-      VoiceStatus.connecting => Colors.lightBlueAccent,
-      VoiceStatus.error => Colors.redAccent,
-      VoiceStatus.needPermission => Colors.orangeAccent,
-      VoiceStatus.noApiKey => Colors.orangeAccent,
-      VoiceStatus.idle => Colors.white70,
-    };
-    final label = switch (s) {
-      VoiceStatus.listening => '● listening',
-      VoiceStatus.processing => '… processing',
-      VoiceStatus.connecting => 'connecting',
-      VoiceStatus.error => 'error',
-      VoiceStatus.needPermission => 'mic permission required',
-      VoiceStatus.noApiKey => 'set API key in settings',
-      VoiceStatus.idle => '',
-    };
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-      color: const Color(0xFF181820),
-      child: Row(
-        children: [
-          Container(width: 8, height: 8, decoration: BoxDecoration(color: color, shape: BoxShape.circle)),
-          const SizedBox(width: 8),
-          Expanded(
-            child: Text(
-              text.isEmpty ? label : text,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(color: Colors.white, fontSize: 14),
+            _toolbar(theme),
+            Stack(
+              children: [
+                if (showVoice)
+                  VoicePanel(
+                    controller: c,
+                    onStop: () => c.stopVoice(),
+                    onCancel: () => c.cancelVoice(),
+                  )
+                else
+                  _rows(theme),
+                if (_alts.isNotEmpty && !showVoice)
+                  Positioned(
+                    top: 0,
+                    left: 0,
+                    right: 0,
+                    child: ColoredBox(
+                      color: theme.background,
+                      child: _altBar(theme),
+                    ),
+                  ),
+              ],
             ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildRows() {
-    if (_page == KeyboardPage.letters) return _buildLetterRows();
-    if (_page == KeyboardPage.digits) return _buildDigitRows();
-    return _buildSymbolRows();
-  }
-
-  Widget _buildLetterRows() {
-    return Column(
-      children: [
-        _row(KeyDefinitions.qwertyTop, flex: 1, onTap: _type),
-        const SizedBox(height: 6),
-        _row(KeyDefinitions.qwertyMid, flex: 1, onTap: _type,
-            leftPad: 18, rightPad: 18),
-        const SizedBox(height: 6),
-        _rowWithShift(KeyDefinitions.qwertyBot, onTap: _type),
-        const SizedBox(height: 6),
-        _buildSpaceRow(),
-      ],
-    );
-  }
-
-  Widget _buildDigitRows() {
-    return Column(
-      children: [
-        _row(KeyDefinitions.digits, flex: 1, onTap: _type),
-        const SizedBox(height: 6),
-        _row(KeyDefinitions.symbols, flex: 1, onTap: _type),
-        const SizedBox(height: 6),
-        _row(KeyDefinitions.symbols2, flex: 1, onTap: _type),
-        const SizedBox(height: 6),
-        _buildSpaceRow(),
-      ],
-    );
-  }
-
-  Widget _buildSymbolRows() {
-    return Column(
-      children: [
-        _row(KeyDefinitions.symbols2, flex: 1, onTap: _type),
-        const SizedBox(height: 6),
-        _row(KeyDefinitions.symbols, flex: 1, onTap: _type),
-        const SizedBox(height: 6),
-        _row(KeyDefinitions.digits, flex: 1, onTap: _type),
-        const SizedBox(height: 6),
-        _buildSpaceRow(),
-      ],
-    );
-  }
-
-  Widget _row(List<String> keys, {required void Function(String) onTap, int flex = 1, double leftPad = 4, double rightPad = 4}) {
-    return Padding(
-      padding: EdgeInsets.symmetric(horizontal: leftPad),
-      child: Row(
-        children: [
-          for (final k in keys) ...[
-            Expanded(flex: flex, child: _key(k, onTap: () => onTap(k))),
-            const SizedBox(width: 4),
           ],
-          SizedBox(width: rightPad),
-        ],
+        ),
       ),
     );
   }
 
-  Widget _rowWithShift(List<String> keys, {required void Function(String) onTap}) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 4),
-      child: Row(
-        children: [
-          _shiftKey(),
-          const SizedBox(width: 4),
-          for (final k in keys) ...[
-            Expanded(child: _key(k, onTap: () => onTap(k))),
-            const SizedBox(width: 4),
-          ],
-          _backspaceKey(),
-        ],
-      ),
-    );
-  }
+  Widget _toolbar(ImeTheme theme) {
+    final err = c.voiceState == VoiceStatus.error ||
+        c.voiceState == VoiceStatus.noApiKey ||
+        c.voiceState == VoiceStatus.needPermission;
+    final listening = c.voiceState == VoiceStatus.listening;
+    final status = c.voiceMessage.isNotEmpty
+        ? c.voiceMessage
+        : c.settings.languageLabel;
 
-  Widget _buildSpaceRow() {
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 4),
-      child: Row(
-        children: [
-          _pageSwitcher(),
-          const SizedBox(width: 4),
-          _globeKey(),
-          const SizedBox(width: 4),
-          _commaKey(),
-          const SizedBox(width: 4),
-          Expanded(child: _spaceKey()),
-          const SizedBox(width: 4),
-          _periodKey(),
-          const SizedBox(width: 4),
-          _micKey(),
-        ],
-      ),
-    );
-  }
-
-  Widget _key(String label, {required VoidCallback onTap}) {
-    return AspectRatio(
-      aspectRatio: 1.4,
-      child: Material(
-        color: const Color(0xFF2A2A33),
-        borderRadius: BorderRadius.circular(6),
-        child: InkWell(
-          onTap: onTap,
-          borderRadius: BorderRadius.circular(6),
-          child: Center(
-            child: Text(
-              label,
-              style: const TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.w500),
+    return SizedBox(
+      height: 42,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 8),
+        child: Row(
+          children: [
+            GestureDetector(
+              onTap: () => c.switchIme(),
+              onLongPress: () => c.showImePicker(),
+              child: Padding(
+                padding: const EdgeInsets.only(right: 8),
+                child: Icon(Icons.language, size: 20, color: theme.dimText),
+              ),
             ),
-          ),
+            Icon(Icons.auto_awesome, size: 16, color: theme.mic),
+            const SizedBox(width: 6),
+            Expanded(
+              child: Text(
+                err ? c.voiceMessage : status,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: err ? const Color(0xFFD93025) : theme.dimText,
+                  fontSize: 13,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
+            ),
+            _micButton(theme, listening),
+          ],
         ),
       ),
     );
   }
 
-  Widget _shiftKey() {
-    return SizedBox(
-      width: 44,
-      height: 44,
-      child: Material(
-        color: _shift || _capsLock ? Colors.white : const Color(0xFF2A2A33),
-        borderRadius: BorderRadius.circular(6),
-        child: InkWell(
-          onTap: () {
-            setState(() {
-              if (_shift && !_capsLock) {
-                _capsLock = true;
-              } else if (_capsLock) {
-                _capsLock = false;
-                _shift = false;
-              } else {
-                _shift = true;
-              }
-            });
-            HapticFeedback.selectionClick();
-          },
-          borderRadius: BorderRadius.circular(6),
-          child: Icon(Icons.arrow_upward,
-              color: _shift || _capsLock ? Colors.black : Colors.white, size: 22),
-        ),
-      ),
-    );
-  }
-
-  Widget _backspaceKey() {
-    return SizedBox(
-      width: 48,
-      height: 44,
-      child: Material(
-        color: const Color(0xFF2A2A33),
-        borderRadius: BorderRadius.circular(6),
-        child: InkWell(
-          onTap: () => widget.controller.deleteBackward(),
-          onLongPress: () async {
-            // Bulk delete.
-            for (var i = 0; i < 8; i++) {
-              await widget.controller.deleteBackward();
-            }
-          },
-          borderRadius: BorderRadius.circular(6),
-          child: const Icon(Icons.backspace_outlined, color: Colors.white, size: 22),
-        ),
-      ),
-    );
-  }
-
-  Widget _globeKey() {
-    return SizedBox(
-      width: 40,
-      height: 44,
-      child: Material(
-        color: const Color(0xFF2A2A33),
-        borderRadius: BorderRadius.circular(6),
-        child: InkWell(
-          onTap: () => widget.controller.switchIme(),
-          borderRadius: BorderRadius.circular(6),
-          child: const Icon(Icons.language, color: Colors.white, size: 22),
-        ),
-      ),
-    );
-  }
-
-  Widget _pageSwitcher() {
-    final label = switch (_page) {
-      KeyboardPage.letters => '123',
-      KeyboardPage.digits => '=\\<',
-      KeyboardPage.symbols => 'abc',
-    };
-    final next = switch (_page) {
-      KeyboardPage.letters => KeyboardPage.digits,
-      KeyboardPage.digits => KeyboardPage.symbols,
-      KeyboardPage.symbols => KeyboardPage.letters,
-    };
-    return SizedBox(
-      width: 44,
-      height: 44,
-      child: Material(
-        color: const Color(0xFF3A3A45),
-        borderRadius: BorderRadius.circular(6),
-        child: InkWell(
-          onTap: () => _setPage(next),
-          borderRadius: BorderRadius.circular(6),
-          child: Center(
-            child: Text(label,
-                style: const TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.w600)),
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _spaceKey() {
+  Widget _micButton(ImeTheme theme, bool listening) {
     return Material(
-      color: const Color(0xFF2A2A33),
-      borderRadius: BorderRadius.circular(6),
+      color: listening ? theme.micActive : theme.mic,
+      shape: const CircleBorder(),
       child: InkWell(
-        onTap: () => widget.controller.commit(' '),
-        borderRadius: BorderRadius.circular(6),
-        child: const SizedBox(
-          height: 44,
-          child: Center(
-            child: Text('space',
-                style: TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.w500)),
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _commaKey() => _smallPunct(',');
-  Widget _periodKey() => _smallPunct('.');
-
-  Widget _smallPunct(String s) {
-    return SizedBox(
-      width: 40,
-      height: 44,
-      child: Material(
-        color: const Color(0xFF2A2A33),
-        borderRadius: BorderRadius.circular(6),
-        child: InkWell(
-          onTap: () => widget.controller.commit(s),
-          borderRadius: BorderRadius.circular(6),
-          child: Center(
-            child: Text(s,
-                style: const TextStyle(color: Colors.white, fontSize: 20, fontWeight: FontWeight.w500)),
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _micKey() {
-    final listening = widget.controller.voiceActive;
-    return SizedBox(
-      width: 56,
-      height: 44,
-      child: Material(
-        color: listening ? Colors.redAccent : const Color(0xFF7C4DFF),
-        borderRadius: BorderRadius.circular(22),
-        child: InkWell(
-          onTap: () async {
-            if (listening) {
-              await widget.controller.stopVoice();
-            } else {
-              await widget.controller.startVoice();
-            }
-          },
-          borderRadius: BorderRadius.circular(22),
+        customBorder: const CircleBorder(),
+        onTap: _onMic,
+        child: SizedBox(
+          width: 36,
+          height: 36,
           child: Icon(
             listening ? Icons.stop_rounded : Icons.mic,
-            color: Colors.white,
-            size: 24,
+            color: theme.brightness == Brightness.dark && !listening
+                ? const Color(0xFF202124)
+                : Colors.white,
+            size: 20,
           ),
         ),
       ),
+    );
+  }
+
+  Widget _altBar(ImeTheme theme) {
+    return SizedBox(
+      height: 44,
+      child: ListView.separated(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+        scrollDirection: Axis.horizontal,
+        itemCount: _alts.length,
+        separatorBuilder: (_, __) => const SizedBox(width: 6),
+        itemBuilder: (_, i) {
+          final s = _alts[i];
+          return KeyCap(
+            width: 40,
+            height: 36,
+            flex: 0,
+            color: theme.key,
+            pressedColor: theme.keyPressed,
+            onTap: () => _type(s),
+            child: LetterLabel(s, color: theme.keyText, size: 18),
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _rows(ImeTheme theme) {
+    switch (_page) {
+      case KeyboardPage.letters:
+        return _letterRows(theme);
+      case KeyboardPage.digits:
+        return _digitRows(theme);
+      case KeyboardPage.symbols:
+        return _symbolRows(theme);
+      case KeyboardPage.emoji:
+        return _emojiRows(theme);
+    }
+  }
+
+  Widget _letterRows(ImeTheme theme) {
+    return Column(
+      children: [
+        _charRow(theme, KeyDefinitions.qwertyTop),
+        const SizedBox(height: 6),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14),
+          child: _charRow(theme, KeyDefinitions.qwertyMid, padded: true),
+        ),
+        const SizedBox(height: 6),
+        _bottomLetterRow(theme),
+        const SizedBox(height: 6),
+        _spaceRow(theme, pageKey: '123'),
+      ],
+    );
+  }
+
+  Widget _digitRows(ImeTheme theme) {
+    return Column(
+      children: [
+        _charRow(theme, KeyDefinitions.digits),
+        const SizedBox(height: 6),
+        _charRow(theme, KeyDefinitions.digitsMid),
+        const SizedBox(height: 6),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 4),
+          child: Row(
+            children: [
+              _special(
+                theme,
+                label: r'=\<',
+                onTap: () => setState(() => _page = KeyboardPage.symbols),
+                flex: 2,
+              ),
+              const SizedBox(width: 5),
+              ..._charsInRow(theme, KeyDefinitions.digitsBot),
+              const SizedBox(width: 5),
+              _backspace(theme, flex: 2),
+            ],
+          ),
+        ),
+        const SizedBox(height: 6),
+        _spaceRow(theme, pageKey: 'ABC'),
+      ],
+    );
+  }
+
+  Widget _symbolRows(ImeTheme theme) {
+    return Column(
+      children: [
+        _charRow(theme, KeyDefinitions.symbolsTop),
+        const SizedBox(height: 6),
+        _charRow(theme, KeyDefinitions.symbolsMid),
+        const SizedBox(height: 6),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 4),
+          child: Row(
+            children: [
+              _special(
+                theme,
+                label: '123',
+                onTap: () => setState(() => _page = KeyboardPage.digits),
+                flex: 2,
+              ),
+              const SizedBox(width: 5),
+              ..._charsInRow(theme, KeyDefinitions.symbolsBot),
+              const SizedBox(width: 5),
+              _backspace(theme, flex: 2),
+            ],
+          ),
+        ),
+        const SizedBox(height: 6),
+        _spaceRow(theme, pageKey: 'ABC'),
+      ],
+    );
+  }
+
+  Widget _emojiRows(ImeTheme theme) {
+    final emojis = KeyDefinitions.emojis;
+    return Column(
+      children: [
+        for (var r = 0; r < 3; r++) ...[
+          _charRow(theme, emojis.sublist(r * 8, r * 8 + 8), fontSize: 22),
+          const SizedBox(height: 6),
+        ],
+        _spaceRow(theme, pageKey: 'ABC'),
+      ],
+    );
+  }
+
+  Widget _charRow(
+    ImeTheme theme,
+    List<String> keys, {
+    bool padded = false,
+    double fontSize = 22,
+  }) {
+    return Padding(
+      padding: EdgeInsets.symmetric(horizontal: padded ? 0 : 4),
+      child: Row(children: _charsInRow(theme, keys, fontSize: fontSize)),
+    );
+  }
+
+  List<Widget> _charsInRow(
+    ImeTheme theme,
+    List<String> keys, {
+    double fontSize = 22,
+  }) {
+    final out = <Widget>[];
+    for (var i = 0; i < keys.length; i++) {
+      if (i > 0) out.add(const SizedBox(width: 5));
+      final k = keys[i];
+      out.add(
+        KeyCap(
+          color: theme.key,
+          pressedColor: theme.keyPressed,
+          onTap: () => _type(k),
+          onLongPress: KeyDefinitions.longPress.containsKey(k.toLowerCase())
+              ? () => _showAlts(k)
+              : null,
+          child: LetterLabel(_shown(k), color: theme.keyText, size: fontSize),
+        ),
+      );
+    }
+    return out;
+  }
+
+  Widget _bottomLetterRow(ImeTheme theme) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 4),
+      child: Row(
+        children: [
+          _shiftKey(theme),
+          const SizedBox(width: 5),
+          ..._charsInRow(theme, KeyDefinitions.qwertyBot),
+          const SizedBox(width: 5),
+          _backspace(theme, flex: 2),
+        ],
+      ),
+    );
+  }
+
+  Widget _spaceRow(ImeTheme theme, {required String pageKey}) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 4),
+      child: Row(
+        children: [
+          _special(
+            theme,
+            label: pageKey,
+            onTap: () {
+              setState(() {
+                if (pageKey == '123') {
+                  _page = KeyboardPage.digits;
+                } else {
+                  _page = KeyboardPage.letters;
+                }
+                _alts = const [];
+              });
+            },
+            flex: 2,
+          ),
+          const SizedBox(width: 5),
+          _iconKey(
+            theme,
+            icon: Icons.emoji_emotions_outlined,
+            onTap: () => setState(() => _page = KeyboardPage.emoji),
+          ),
+          const SizedBox(width: 5),
+          KeyCap(
+            color: theme.key,
+            pressedColor: theme.keyPressed,
+            onTap: () => _type(','),
+            onLongPress: () => _showAlts(','),
+            child: LetterLabel(',', color: theme.keyText),
+          ),
+          const SizedBox(width: 5),
+          KeyCap(
+            flex: 4,
+            color: theme.key,
+            pressedColor: theme.keyPressed,
+            onTap: _space,
+            child: Text(
+              'space',
+              style: TextStyle(
+                color: theme.dimText,
+                fontSize: 14,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+          ),
+          const SizedBox(width: 5),
+          KeyCap(
+            color: theme.key,
+            pressedColor: theme.keyPressed,
+            onTap: () => _type('.'),
+            onLongPress: () => _showAlts('.'),
+            child: LetterLabel('.', color: theme.keyText),
+          ),
+          const SizedBox(width: 5),
+          _enterKey(theme),
+        ],
+      ),
+    );
+  }
+
+  Widget _shiftKey(ImeTheme theme) {
+    final on = _shift || _caps;
+    return KeyCap(
+      flex: 2,
+      color: on ? theme.key : theme.specialKey,
+      pressedColor: theme.specialPressed,
+      onTap: _toggleShift,
+      child: Icon(
+        _caps ? Icons.keyboard_capslock : Icons.arrow_upward,
+        size: 20,
+        color: theme.keyText,
+      ),
+    );
+  }
+
+  Widget _backspace(ImeTheme theme, {int flex = 2}) {
+    return KeyCap(
+      flex: flex,
+      color: theme.specialKey,
+      pressedColor: theme.specialPressed,
+      onTap: () {
+        c.deleteBackward();
+        _lastWasSpace = false;
+      },
+      onLongPress: () {
+        c.deleteBackward();
+        _startBackspaceRepeat();
+      },
+      onLongPressEnd: () => _backspaceRepeat?.cancel(),
+      child: Icon(Icons.backspace_outlined, size: 20, color: theme.keyText),
+    );
+  }
+
+  Widget _special(
+    ImeTheme theme, {
+    required String label,
+    required VoidCallback onTap,
+    int flex = 1,
+  }) {
+    return KeyCap(
+      flex: flex,
+      color: theme.specialKey,
+      pressedColor: theme.specialPressed,
+      onTap: onTap,
+      child: Text(
+        label,
+        style: TextStyle(
+          color: theme.keyText,
+          fontSize: 14,
+          fontWeight: FontWeight.w600,
+        ),
+      ),
+    );
+  }
+
+  Widget _iconKey(
+    ImeTheme theme, {
+    required IconData icon,
+    required VoidCallback onTap,
+    VoidCallback? onLongPress,
+  }) {
+    return KeyCap(
+      flex: 1,
+      color: theme.specialKey,
+      pressedColor: theme.specialPressed,
+      onTap: onTap,
+      onLongPress: onLongPress,
+      child: Icon(icon, size: 20, color: theme.keyText),
+    );
+  }
+
+  Widget _enterKey(ImeTheme theme) {
+    final label = c.enterLabel;
+    return KeyCap(
+      flex: 2,
+      color: theme.enter,
+      pressedColor: theme.enter.withValues(alpha: 0.78),
+      onTap: () => c.enter(),
+      child: label == 'enter'
+          ? Icon(Icons.keyboard_return, size: 20, color: theme.enterIcon)
+          : Text(
+              label,
+              style: TextStyle(
+                color: theme.enterIcon,
+                fontSize: 12,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
     );
   }
 }

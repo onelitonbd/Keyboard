@@ -1,56 +1,91 @@
 import 'package:shared_preferences/shared_preferences.dart';
 
-/// Persistent settings for the keyboard. The API key and refinement toggle live
-/// here so the host app (MainActivity) and the IME service (GemmaKeyboardService
-/// hosting a separate Flutter engine) both read from the same backing store.
+/// Persistent settings shared by the host app and the IME (two Flutter
+/// engines, one Android process, same SharedPreferences file).
 class SettingsStore {
+  static const modelId = 'gemini-3.1-flash-lite';
+
   static const _kApiKey = 'gemini_api_key';
-  static const _kModel = 'gemma_model';
-  static const _kRefine = 'refine_with_gemma';
-  static const _kLanguage = 'mic_language';
+  static const _kLanguage = 'voice_language';
+  static const _kSmartPunct = 'smart_punctuation';
+  static const _kDoubleSpace = 'double_space_period';
 
-  static const String model31 = 'gemma-4-31b-it';
-  static const String model26 = 'gemma-4-26b-a4b-it';
-  static const String modelNone = 'none';
-
-  static const List<String> supportedModels = [model31, model26, modelNone];
-
-  /// Common spoken language tags for the live transcription. The user can pick
-  /// "auto" to let the API auto-detect from the audio.
-  static const List<String> supportedLanguages = [
-    'auto', 'en', 'es', 'fr', 'de', 'it', 'pt', 'ja', 'ko', 'zh', 'hi',
-    'ar', 'ru', 'tr', 'vi', 'th', 'id', 'pl', 'nl', 'sv',
+  static const List<LanguageOption> languages = [
+    LanguageOption('auto', 'Auto-detect'),
+    LanguageOption('bn', 'বাংলা (Bangla)'),
+    LanguageOption('en', 'English'),
+    LanguageOption('hi', 'हिन्दी (Hindi)'),
+    LanguageOption('ar', 'العربية (Arabic)'),
+    LanguageOption('es', 'Español'),
+    LanguageOption('fr', 'Français'),
+    LanguageOption('de', 'Deutsch'),
+    LanguageOption('pt', 'Português'),
+    LanguageOption('ja', '日本語'),
+    LanguageOption('ko', '한국어'),
+    LanguageOption('zh', '中文'),
+    LanguageOption('ru', 'Русский'),
+    LanguageOption('tr', 'Türkçe'),
+    LanguageOption('id', 'Indonesia'),
+    LanguageOption('th', 'ไทย'),
+    LanguageOption('vi', 'Tiếng Việt'),
+    LanguageOption('it', 'Italiano'),
+    LanguageOption('nl', 'Nederlands'),
+    LanguageOption('pl', 'Polski'),
+    LanguageOption('sv', 'Svenska'),
+    LanguageOption('ur', 'اردو (Urdu)'),
+    LanguageOption('ta', 'தமிழ் (Tamil)'),
   ];
 
   String apiKey;
-  String model;
-  bool refine;
   String language;
+  bool smartPunctuation;
+  bool doubleSpacePeriod;
 
-  SettingsStore._({
+  SettingsStore({
     required this.apiKey,
-    required this.model,
-    required this.refine,
     required this.language,
+    required this.smartPunctuation,
+    required this.doubleSpacePeriod,
   });
+
+  bool get hasApiKey => apiKey.trim().isNotEmpty;
+
+  String get languageLabel {
+    for (final l in languages) {
+      if (l.code == language) return l.label;
+    }
+    return language;
+  }
 
   static Future<SettingsStore> load() async {
     final p = await SharedPreferences.getInstance();
-    return SettingsStore._(
+    return SettingsStore(
       apiKey: p.getString(_kApiKey) ?? '',
-      model: p.getString(_kModel) ?? model31,
-      refine: p.getBool(_kRefine) ?? true,
       language: p.getString(_kLanguage) ?? 'auto',
+      smartPunctuation: p.getBool(_kSmartPunct) ?? true,
+      doubleSpacePeriod: p.getBool(_kDoubleSpace) ?? true,
     );
   }
 
   Future<void> save() async {
     final p = await SharedPreferences.getInstance();
     await p.setString(_kApiKey, apiKey);
-    await p.setString(_kModel, model);
-    await p.setBool(_kRefine, refine);
     await p.setString(_kLanguage, language);
+    await p.setBool(_kSmartPunct, smartPunctuation);
+    await p.setBool(_kDoubleSpace, doubleSpacePeriod);
   }
 
-  bool get hasApiKey => apiKey.trim().isNotEmpty;
+  Future<void> reload() async {
+    final fresh = await SettingsStore.load();
+    apiKey = fresh.apiKey;
+    language = fresh.language;
+    smartPunctuation = fresh.smartPunctuation;
+    doubleSpacePeriod = fresh.doubleSpacePeriod;
+  }
+}
+
+class LanguageOption {
+  final String code;
+  final String label;
+  const LanguageOption(this.code, this.label);
 }

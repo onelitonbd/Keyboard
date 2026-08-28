@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="keyboard_label">Gemma AI Keyboard</string>
-    <string name="subtype_en">English (Voice + Gemma)</string>
+    <string name="keyboard_label">Flash Keyboard</string>
+    <string name="subtype_en">English</string>
+    <string name="subtype_bn">বাংলা</string>
     <string name="subtype_generic">Multilingual</string>
 </resources>

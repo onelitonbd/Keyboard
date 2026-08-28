@@ -1,150 +1,79 @@
-# Gemma AI Keyboard
+# Flash Keyboard
 
-A custom Android keyboard (IME) built with Flutter that brings
-**voice-to-text** powered by **Gemini 3.1 Flash Live Preview**, with optional
-**Gemma 4 31B / 26B A4B** text cleanup. Bring-your-own-API-key, 140+ languages.
+Gboard-style Android keyboard (IME) built with Flutter. Voice typing sends a
+WAV recording to **Gemini 3.1 Flash-Lite** (`gemini-3.1-flash-lite`) and
+inserts the transcript. Bring your own Google AI Studio API key.
 
-## Architecture
+বাংলা: সাধারণ কিবোর্ড (Gboard-এর মতো) + মাইক। কথা বলুন, মডেল অডিও ফাইল থেকে
+ট্রান্সক্রিপ্ট করে টেক্সট বসিয়ে দেবে।
+
+## How voice typing works
 
 ```
-+--------------------------------------------------------------+
-|                       Android system                         |
-|                                                              |
-|  +-----------------+        +-----------------------------+  |
-|  |  Client app     |  <-->  |   InputMethodService        |  |
-|  |  (TextField)    |        |   (GemmaKeyboardService.kt) |  |
-|  +-----------------+        |                             |  |
-|                             |  +-----------------------+  |  |
-|                             |  |   FlutterEngine       |  |  |
-|                             |  |   entrypoint:         |  |  |
-|                             |  |   keyboardMain        |  |  |
-|                             |  |                       |  |  |
-|                             |  |   KeyboardView        |  |  |
-|                             |  |     \\\\               |  |  |
-|                             |  |      KeyboardController  |  |
-|                             |  |       |  |  \\\\          |  |  |
-|                             |  |       |  |   \\\\         |  |  |
-|                             |  |       |  |    SettingsStore| |
-|                             |  |       |  |                 |  |
-|                             |  |       v  v                 |  |
-|                             |  |  GeminiLiveClient  GemmaRefine |
-|                             |  |   (WebSocket)       (HTTP)     |
-|                             |  +-----------------------+      |
-|                             +-----------------------------+   |
-+--------------------------------------------------------------+
+Tap mic  →  AudioRecord 16 kHz PCM  →  WAV file
+       →  POST generateContent (inline audio/wav)
+       →  gemini-3.1-flash-lite transcribes
+       →  InputConnection.commitText
 ```
 
-* **Text path** (Flutter -> native): the Flutter keyboard calls a
-  `MethodChannel("gemma_keyboard/text")` to commit text, delete, enter, switch
-  IME, etc. The native service routes these to the host app's
-  `InputConnection`.
-* **Audio path** (native -> Flutter): a separate
-  `MethodChannel("gemma_keyboard/audio")` is used so the Kotlin side can
-  `AudioRecord` from the system mic reliably (Dart audio inside an IME is
-  fragile) and push 16 kHz mono PCM chunks into the Dart side. Dart then
-  base64-encodes them and ships them to the Gemini Live WebSocket.
-* **Settings** (host app only): API key, refinement model, refinement toggle,
-  language. Stored in `SharedPreferences`. The IME service reads them on
-  startup via `SettingsStore.load()`.
+The model is used as speech-to-text, not as a chatbot. Surrounding text (when
+the field is not a password) is sent as context so the transcript continues
+what you were already typing.
 
-## Models
+## Setup on a phone
 
-* **STT**: `gemini-3.1-flash-live-preview` — Google's low-latency audio-to-audio
-  model. We use it in text-only output mode with `input_audio_transcription`
-  enabled, which streams back the transcript of the user's speech as it
-  arrives. This is the only model in the chain that accepts audio input.
-* **Refinement** (optional, user toggle in settings):
-  * `gemma-4-31b-it` (31B dense, best quality)
-  * `gemma-4-26b-a4b-it` (26B MoE, 3.8B active, faster)
-  * `none` (skip the refinement step, commit raw STT output)
-* **BYOK**: user pastes a Google AI Studio API key into the host app. The key
-  is used for both the Live WebSocket (as a query param) and the refinement
-  REST call (as a query param).
+1. Install the APK and open **Flash Keyboard**.
+2. Paste a [Google AI Studio API key](https://aistudio.google.com/apikey) and tap **Save key**.
+3. Grant microphone permission.
+4. Tap **Enable keyboard** and turn on **Flash Keyboard**.
+5. Tap **Choose keyboard** and select **Flash Keyboard**.
+6. In any text field, tap the mic, speak, tap again.
 
 ## Building
 
-You need Flutter 3.27+ and JDK 17. The Android SDK is fetched automatically by
-`flutter build`.
+Flutter 3.27+ and JDK 17.
 
 ```bash
 cd gemma_keyboard
 flutter pub get
-# Per-ABI release APKs (smallest per-device download).
-flutter build apk --release --split-per-abi
-# Or a Play-Store ready App Bundle (also R8 shrunk, per-ABI at install time).
-flutter build appbundle --release
-adb install build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
+flutter analyze
+flutter test
+flutter build apk --release
+adb install build/app/outputs/flutter-apk/app-release.apk
 ```
 
-### Build via GitHub Actions
+GitHub Actions (`.github/workflows/build-apk.yml`) builds the APK and AAB on
+every push to `main`.
 
-The workflow at `.github/workflows/build-apk.yml` runs on every push to `main`
-and produces three release artifacts:
-
-| Artifact | Size (R8 + split) | What it is |
-|---|---|---|
-| `gemma-keyboard-arm64_v8a-release.apk` | ~15 MB | Modern 64-bit phones |
-| `gemma-keyboard-armeabi_v7a-release.apk` | ~13 MB | Older 32-bit phones |
-| `gemma-keyboard-x86_64-release.apk` | ~16 MB | Chromebook / emulator |
-| `gemma-keyboard-universal-release.apk` | ~45 MB | All ABIs in one file |
-| `app-release.aab` | ~21 MB | Play Store upload |
-
-The split-per-ABI APKs are extracted from the AAB via `bundletool` because
-`flutter build apk --split-per-abi` in Flutter 3.27 has a file-watcher bug
-when combined with R8 code shrinking. The AAB path is the canonical way to
-ship R8-shrunk, per-ABI APKs.
-
-To publish a GitHub Release, push a tag:
-```bash
-git tag v0.1.0
-git push origin v0.1.0
-```
-
-### First-run setup on the device
-
-1. Open **Gemma AI Keyboard** from the launcher.
-2. Tap **Grant microphone permission**.
-3. Tap **Enable keyboard** -> toggle on **Gemma AI Keyboard** in system settings.
-4. Back in the app, tap **Choose keyboard** and pick **Gemma AI Keyboard** (or
-   select it from any text field via the globe icon).
-5. In a text field, tap the **mic** key in the keyboard. While it's red, speak.
-   Tap again to insert the transcript.
-
-## Files of interest
+## Project layout
 
 ```
 gemma_keyboard/
-  android/app/src/main/
-    AndroidManifest.xml                     IME service, permissions
-    kotlin/.../GemmaKeyboardService.kt      InputMethodService + Flutter engine
-    kotlin/.../MainActivity.kt              Host app entry
-    res/xml/method.xml                      Subtype declaration
-    res/values/strings.xml                  Labels
   lib/
-    main.dart                               Host app root
-    screens/home_screen.dart                Settings UI
-    keyboard/
-      keyboard_main.dart                    Dart entrypoint for the IME
-      keyboard_view.dart                    Gboard-like UI
-      keyboard_controller.dart              Bridges channels + voice state
-      keys.dart                             Static layouts
-    services/
-      settings_store.dart                   SharedPreferences wrapper
-      gemini_live_client.dart               WebSocket to Gemini 3.1 Flash Live
-      gemma_refine_client.dart              REST call to Gemma 4 31B/26B
-  pubspec.yaml
+    main.dart                         host vs IME switch
+    screens/home_screen.dart          BYOK + setup
+    keyboard/                         Gboard-like UI
+    services/gemini_transcribe_client.dart
+    services/settings_store.dart
+  android/app/src/main/kotlin/.../
+    FlashKeyboardService.kt           InputMethodService + AudioRecord
+    MainActivity.kt
 ```
 
-## Notes & limitations
+Method channels:
 
-* `Gemma 4 31B` and `Gemma 4 26B A4B` **do not accept audio input** on the
-  Gemini Developer API. That is why STT goes through `gemini-3.1-flash-live-preview`
-  and refinement (text-only) goes through the Gemma model. The "BYOK with
-  Gemma" idea is preserved as the cleanup step.
-* The keyboard caches its own `FlutterEngine` so the API key in `SharedPreferences`
-  is picked up at engine-start. If the user changes the key while the keyboard
-  is showing, they need to dismiss the keyboard once.
-* Tested architecture: Kotlin `InputMethodService` with `FlutterView` embedded
-  inside a `FrameLayout` (the same pattern used by other Flutter keyboards such
-  as Rephrase+). `onComputeInsets()` is overridden to give the OS an explicit
-  height so the keyboard does not fill the screen.
+| Channel | Direction | Purpose |
+|---|---|---|
+| `flash_keyboard/mode` | Dart → native | `"ime"` or `"host"` |
+| `flash_keyboard/text` | Dart → native | commit / delete / enter / IME switch |
+| `flash_keyboard/audio` | both | start/stop WAV capture, RMS level |
+| `flash_keyboard/main` | Dart → host | open IME settings / picker / URL |
+
+## Notes
+
+* The IME cannot show a runtime permission dialog. Mic access is granted in
+  the host app.
+* WAV bytes are written to the app cache and the path is returned on `stop`
+  so we stay under the Binder 1 MB limit.
+* Changing the API key while the keyboard is open: hide and show the keyboard
+  once (settings reload on `onStartInput`).

@@ -1,165 +1,255 @@
-import 'dart:async';
-import 'package:flutter/services.dart';
+import 'dart:io';
+import 'dart:typed_data';
+
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
+
+import '../services/gemini_transcribe_client.dart';
 import '../services/settings_store.dart';
-import '../services/gemini_live_client.dart';
-import '../services/gemma_refine_client.dart';
 
-/// Drives the keyboard UI. Talks to the native IME through `gemma_keyboard/text`
-/// and streams audio through `gemma_keyboard/audio`.
+/// Drives the IME. Talks to Kotlin through `flash_keyboard/text` (commit /
+/// delete / enter) and `flash_keyboard/audio` (record a WAV, then transcribe).
 class KeyboardController extends ChangeNotifier {
-  final SettingsStore settings;
+  SettingsStore settings;
 
-  static const _text = MethodChannel('gemma_keyboard/text');
-  static const _audio = MethodChannel('gemma_keyboard/audio');
+  static const textChannel = MethodChannel('flash_keyboard/text');
+  static const audioChannel = MethodChannel('flash_keyboard/audio');
 
-  GeminiLiveClient? _live;
-  GemmaRefineClient? _refiner;
+  VoiceStatus voiceState = VoiceStatus.idle;
+  String voiceMessage = '';
+  double audioLevel = 0;
+  bool voiceActive = false;
+  int _voiceGen = 0;
 
-  final _statusCtl = StreamController<VoiceStatus>.broadcast();
-  Stream<VoiceStatus> get status => _statusCtl.stream;
-
-  final _transcriptCtl = StreamController<String>.broadcast();
-  Stream<String> get transcripts => _transcriptCtl.stream;
-
-  bool _voiceActive = false;
-  String _partial = '';
-  VoiceStatus _state = VoiceStatus.idle;
+  /// EditorInfo IME action (search/send/go/done/newline).
+  int imeAction = 0;
+  int inputType = 0;
 
   KeyboardController(this.settings) {
-    // Forward raw PCM chunks from the native IME to the live STT client.
-    _audio.setMethodCallHandler((call) async {
-      if (call.method == 'onAudioChunk' && call.arguments is Uint8List) {
-        _live?.sendAudioChunk((call.arguments as Uint8List).toList());
-      }
-    });
+    audioChannel.setMethodCallHandler(_onAudio);
+    textChannel.setMethodCallHandler(_onText);
   }
 
-  VoiceStatus get voiceState => _state;
-  String get partial => _partial;
-  bool get voiceActive => _voiceActive;
+  bool get isPasswordField {
+    const variation = 0x00000ff0; // TYPE_MASK_VARIATION
+    const password = 0x00000080; // TYPE_TEXT_VARIATION_PASSWORD
+    const webPassword = 0x000000e0;
+    const numberPassword = 0x00000010; // TYPE_NUMBER_VARIATION_PASSWORD
+    final v = inputType & variation;
+    return v == password || v == webPassword || v == numberPassword;
+  }
 
-  // ---------- Text actions ----------
+  String get enterLabel {
+    const mask = 0x000000ff; // IME_MASK_ACTION
+    switch (imeAction & mask) {
+      case 3: // SEARCH
+        return 'search';
+      case 4: // SEND
+        return 'send';
+      case 2: // GO
+        return 'go';
+      case 6: // DONE
+        return 'done';
+      case 5: // NEXT
+        return 'next';
+      default:
+        return 'enter';
+    }
+  }
+
+  Future<dynamic> _onAudio(MethodCall call) async {
+    switch (call.method) {
+      case 'onLevel':
+        final v = call.arguments;
+        if (v is num) {
+          audioLevel = v.toDouble().clamp(0.0, 1.0);
+          notifyListeners();
+        }
+      case 'onMaxDuration':
+        if (voiceActive) await stopVoice();
+    }
+  }
+
+  Future<dynamic> _onText(MethodCall call) async {
+    switch (call.method) {
+      case 'onStartInput':
+        final args = (call.arguments as Map?) ?? {};
+        imeAction = (args['imeAction'] as int?) ?? 0;
+        inputType = (args['inputType'] as int?) ?? 0;
+        try {
+          await settings.reload();
+        } catch (_) {}
+        notifyListeners();
+      case 'onFinishInput':
+        if (voiceActive) await cancelVoice();
+    }
+  }
 
   Future<void> commit(String text) async {
     if (text.isEmpty) return;
-    await _text.invokeMethod('commitText', {'text': text});
+    await textChannel.invokeMethod('commitText', {'text': text});
   }
 
   Future<void> deleteBackward([int count = 1]) async {
-    await _text.invokeMethod('deleteBackward', {'count': count});
+    await textChannel.invokeMethod('deleteBackward', {'count': count});
   }
 
-  Future<void> enter() => _text.invokeMethod('performEnter');
-  Future<void> hide() => _text.invokeMethod('hideKeyboard');
-  Future<bool> switchIme() async {
-    final r = await _text.invokeMethod<bool>('switchToNextIme');
-    return r ?? false;
+  Future<void> enter() async {
+    await textChannel.invokeMethod('performEnter');
   }
 
-  // ---------- Voice ----------
+  Future<void> hide() async {
+    await textChannel.invokeMethod('hideKeyboard');
+  }
+
+  Future<void> switchIme() async {
+    await textChannel.invokeMethod('switchToNextIme');
+  }
+
+  Future<void> showImePicker() async {
+    await textChannel.invokeMethod('showImePicker');
+  }
+
+  Future<String> textBeforeCursor([int count = 160]) async {
+    if (isPasswordField) return '';
+    try {
+      return await textChannel.invokeMethod<String>(
+            'getTextBeforeCursor',
+            {'count': count},
+          ) ??
+          '';
+    } catch (_) {
+      return '';
+    }
+  }
 
   Future<bool> startVoice() async {
-    if (_voiceActive) return true;
+    if (voiceActive) return true;
     if (!settings.hasApiKey) {
-      _emit(VoiceStatus.noApiKey, '');
+      _set(VoiceStatus.noApiKey, 'Set API key in Flash Keyboard');
       return false;
     }
-    _partial = '';
-    _emit(VoiceStatus.connecting, '');
-
-    final hasPerm = await _audio.invokeMethod<bool>('hasPermission') ?? false;
-    if (!hasPerm) {
-      _emit(VoiceStatus.needPermission, '');
-      return false;
-    }
-
-    _live = GeminiLiveClient(apiKey: settings.apiKey, language: settings.language);
+    bool hasPerm = false;
     try {
-      await _live!.connect();
+      hasPerm = await audioChannel.invokeMethod<bool>('hasPermission') ?? false;
+    } catch (_) {}
+    if (!hasPerm) {
+      _set(VoiceStatus.needPermission, 'Grant mic in Flash Keyboard app');
+      return false;
+    }
+    _set(VoiceStatus.connecting, 'Starting mic…');
+    bool ok = false;
+    try {
+      ok = await audioChannel.invokeMethod<bool>('start') ?? false;
     } catch (e) {
-      _emit(VoiceStatus.error, '');
-      await _live?.close();
-      _live = null;
+      _set(VoiceStatus.error, 'Mic failed: $e');
       return false;
     }
-
-    _live!.transcripts.listen((chunk) {
-      // The live API can stream the same text repeatedly while it refines; we
-      // keep a simple accumulation by appending the new chunk. The UI shows
-      // it as "interim" and replaces the field on commit.
-      _partial = chunk;
-      _emit(VoiceStatus.listening, _partial);
-    });
-
-    _live!.state.listen((s) {
-      if (s == LiveState.disconnected || s == LiveState.error) {
-        _emit(VoiceStatus.error, _partial);
-      }
-    });
-
-    final ok = await _audio.invokeMethod<bool>('start') ?? false;
     if (!ok) {
-      _emit(VoiceStatus.error, '');
-      await _live?.close();
-      _live = null;
+      _set(VoiceStatus.error, 'Could not start the microphone');
       return false;
     }
-    _voiceActive = true;
-    _emit(VoiceStatus.listening, _partial);
+    voiceActive = true;
+    audioLevel = 0;
+    _set(VoiceStatus.listening, 'Listening… tap to stop');
     return true;
   }
 
-  /// Called by the UI when the user taps the mic to stop.
-  Future<void> stopVoice() async {
-    if (!_voiceActive) return;
-    _voiceActive = false;
-    _emit(VoiceStatus.processing, _partial);
+  Future<void> cancelVoice() async {
+    if (!voiceActive && voiceState == VoiceStatus.idle) return;
+    _voiceGen++;
+    voiceActive = false;
     try {
-      _live?.commitTurn();
+      await audioChannel.invokeMethod('cancel');
     } catch (_) {}
-    // Give the API a moment to flush the final transcript.
-    await Future.delayed(const Duration(milliseconds: 400));
-    try {
-      await _audio.invokeMethod('stop');
-    } catch (_) {}
-    await _live?.close();
-    _live = null;
+    _set(VoiceStatus.idle, '');
+  }
 
-    var finalText = _partial.trim();
-    if (finalText.isEmpty) {
-      _emit(VoiceStatus.idle, '');
+  /// Stop recording, send the WAV to Gemini, insert the transcript.
+  Future<void> stopVoice() async {
+    if (!voiceActive) return;
+    voiceActive = false;
+    final gen = ++_voiceGen;
+    _set(VoiceStatus.processing, 'Transcribing…');
+
+    String? path;
+    try {
+      path = await audioChannel.invokeMethod<String>('stop');
+    } catch (e) {
+      if (gen == _voiceGen) {
+        _set(VoiceStatus.error, 'Could not save recording');
+      }
+      return;
+    }
+    if (gen != _voiceGen) return;
+    if (path == null || path.isEmpty) {
+      _set(VoiceStatus.error, 'Speak a little longer');
       return;
     }
 
-    if (settings.refine && settings.model != SettingsStore.modelNone) {
-      try {
-        _refiner = GemmaRefineClient(apiKey: settings.apiKey, model: settings.model);
-        finalText = await _refiner!.refine(finalText);
-      } catch (e) {
-        // On refine failure, fall back to raw transcript.
-        if (kDebugMode) debugPrint('Refine failed: $e');
+    Uint8List bytes;
+    try {
+      bytes = await File(path).readAsBytes();
+    } catch (_) {
+      if (gen == _voiceGen) {
+        _set(VoiceStatus.error, 'Could not read recording');
       }
+      return;
+    } finally {
+      try {
+        await File(path).delete();
+      } catch (_) {}
     }
 
-    await commit('$finalText ');
-    _partial = '';
-    _emit(VoiceStatus.idle, '');
+    if (gen != _voiceGen) return;
+    // ~0.4s of 16 kHz 16-bit mono plus the 44-byte header.
+    if (bytes.length < 44 + 16000 * 2 * 0.35) {
+      _set(VoiceStatus.error, 'Speak a little longer');
+      return;
+    }
+
+    final client = GeminiTranscribeClient(apiKey: settings.apiKey.trim());
+    try {
+      final context = await textBeforeCursor(160);
+      final text = await client.transcribe(
+        wavBytes: bytes,
+        language: settings.language,
+        contextBefore: context,
+        smartPunctuation: settings.smartPunctuation,
+      );
+      if (gen != _voiceGen) return;
+      final trimmed = text.trim();
+      if (trimmed.isEmpty) {
+        _set(VoiceStatus.error, 'No speech detected');
+        return;
+      }
+      await commit(_withTrailingSpace(trimmed));
+      if (gen == _voiceGen) _set(VoiceStatus.idle, '');
+    } on TranscribeException catch (e) {
+      if (gen == _voiceGen) _set(VoiceStatus.error, e.message);
+    } catch (e) {
+      if (gen == _voiceGen) _set(VoiceStatus.error, e.toString());
+    } finally {
+      client.close();
+    }
   }
 
-  void _emit(VoiceStatus s, String p) {
-    _state = s;
-    _partial = p;
-    _statusCtl.add(s);
-    _transcriptCtl.add(p);
+  static String _withTrailingSpace(String text) {
+    if (text.endsWith('\n') || text.endsWith(' ')) return text;
+    return '$text ';
+  }
+
+  void _set(VoiceStatus s, String msg) {
+    voiceState = s;
+    voiceMessage = msg;
+    if (s == VoiceStatus.idle) audioLevel = 0;
     notifyListeners();
   }
 
   @override
   void dispose() {
-    _live?.close();
-    _statusCtl.close();
-    _transcriptCtl.close();
+    audioChannel.setMethodCallHandler(null);
+    textChannel.setMethodCallHandler(null);
     super.dispose();
   }
 }

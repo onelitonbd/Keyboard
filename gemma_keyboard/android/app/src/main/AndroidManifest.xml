@@ -1,21 +1,15 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- Network: required to reach the Gemini Live API and Gemma endpoints. -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
-    <!-- Microphone: required for the voice-to-text feature. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
-    <!-- Foreground service for reliable mic capture while the keyboard is showing. -->
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
 
     <application
-        android:label="Gemma AI Keyboard"
+        android:label="Flash Keyboard"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher"
         android:allowBackup="false">
 
-        <!-- Main launcher activity (settings + on-screen test field). -->
         <activity
             android:name=".MainActivity"
             android:exported="true"
@@ -35,10 +29,8 @@
             </intent-filter>
         </activity>
 
-        <!-- The actual InputMethodService. Declared as exported so the Android
-             system can bind to it. BIND_INPUT_METHOD is mandatory. -->
         <service
-            android:name=".GemmaKeyboardService"
+            android:name=".FlashKeyboardService"
             android:exported="true"
             android:label="@string/keyboard_label"
             android:permission="android.permission.BIND_INPUT_METHOD">
@@ -59,6 +51,10 @@
         <intent>
             <action android:name="android.intent.action.PROCESS_TEXT"/>
             <data android:mimeType="text/plain"/>
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="https" />
         </intent>
     </queries>
 </manifest>
