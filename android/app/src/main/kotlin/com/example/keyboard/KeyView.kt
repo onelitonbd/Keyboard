@@ -212,6 +212,16 @@ class KeyView(context: Context) : FrameLayout(context) {
         labelView?.text = label
     }
 
+    /** Update text and icon colour in place (no view rebuild). */
+    fun updateTextColor(color: Int) {
+        for (i in 0 until childCount) {
+            when (val child = getChildAt(i)) {
+                is TextView -> child.setTextColor(color)
+                is ImageView -> child.setColorFilter(color)
+            }
+        }
+    }
+
     fun setContent(
         label: String = "",
         sp: Float = 20f,

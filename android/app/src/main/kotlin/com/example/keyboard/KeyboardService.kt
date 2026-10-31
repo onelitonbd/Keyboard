@@ -57,6 +57,7 @@ class KeyboardService : InputMethodService() {
     /** True when the previous key event was a Shift tap (double-tap = lock). */
     private var lastEventWasShift = false
     private var symbolAlt = false
+    private var shiftKeyView: KeyView? = null
     private var page = Page.LETTERS
     private var passwordField = false
 
@@ -79,7 +80,6 @@ class KeyboardService : InputMethodService() {
 
     /** Keys whose label flips with shift — updated in place, never rebuilt. */
     private val letterKeys = ArrayList<Pair<KeyView, String>>()
-    private var shiftKeyView: KeyView? = null
 
     // ---- Suggestions -----------------------------------------------------
     private val engine = SuggestionEngine()
