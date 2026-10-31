@@ -52,11 +52,30 @@ app is the settings/launcher UI; the keyboard itself is a native Kotlin
 - Two symbol pages (1234 page included) + `=\<` alternate symbol set
 - Bottom row: `?123` · emoji · globe (opens the system IME picker) ·
   "English" spacebar · `.` · return icon
-- Toggle shift (long-press = one-shot); key labels switch between lowercase
-  and uppercase immediately, auto-capitalize after `. ! ?`
+- **Shift, iPhone-style**: tap once = the *next letter only* is upper-case
+  (then it drops back by itself), tap twice = locked upper-case until you tap
+  Shift again (long-press also locks). Labels switch lowercase ⇄ uppercase
+  instantly, auto-capitalize after `. ! ?` and at the start of a field
 - Rectangular keys with small 6dp corners, even gutters, a centered home row,
   and accent-colored shift / return states
-- Backspace with long-press auto-repeat
+- **Fast-typing safe**: keys fire however far your thumb slides (no touch-slop
+  cancellation), both thumbs can type at once, and every tap commits
+  immediately — no queue, no artificial gap, no extra binder reads
+- **Banglish → Bangla** (app → *Typing language* → **Banglish**): type
+  `ami kemon achi`, press space → **আমি কেমন আছি**. Powered by a curated
+  Banglish dictionary (correct spellings: `choto` → ছোট, `dhonnobad` → ধন্যবাদ,
+  `tomar` → তোমার) plus spelling rules for any word the dictionary lacks.
+  The suggestion strip shows the Bangla form while you type — tap it to
+  accept, or just keep typing: the spacebar finalises the word
+- **Suggestion strip** above the keys: 3 completions for the word you are
+  typing, next-word predictions after a space, and **it learns your own
+  words** (names, Bangla-ish spellings, slang) with no dictionary to ship.
+  Tap a suggestion to accept it. One-letter prefixes stay silent, and a
+  correction is only offered when the prefix is not already a word you use
+- **One symbol, then straight back to letters**: `?123` closes itself after a
+  single number/symbol, so you never have to hunt for ABC mid-sentence
+  (`ABC` still works, and a dedicated number field keeps the number page)
+- Backspace with long-press auto-repeat (stops the moment you lift or slide off)
 - Auto-switches to the number layout in number/datetime fields
 - Enter key respects the field's action (`Done` / `Go` / `Send` / `Next` …)
 - Haptic feedback + optional key sound (toggles in the app)
@@ -71,7 +90,11 @@ app is the settings/launcher UI; the keyboard itself is a native Kotlin
 ```
 lib/main.dart                     Flutter settings app + MethodChannel
 test/widget_test.dart             Smoke test for the settings screen
-test/keyboard/KeyboardLayoutTest.kt  JVM tests for shift labels + row alignment
+test/keyboard/KeyboardLayoutTest.kt  JVM tests: shift labels/rows + states,
+                                     suggestion engine (completions, learning,
+                                     prediction, typos, backspace)
+test/keyboard/BanglaTransliterationTest.kt  JVM tests: Banglish→Bangla words,
+                                     sentences, rules fallback, strip order
 scripts/check_toolchain.sh        Verifies local Flutter/JDK/SDK versions
 scripts/test_keyboard_layout.sh   Runs the keyboard layout regressions
 android/app/src/main/
@@ -80,6 +103,11 @@ android/app/src/main/
 │   ├── MainActivity.kt           Flutter host activity (channel: oneliton/keyboard)
 │   ├── KeyboardService.kt        The IME: layout, key handling, text commit
 │   ├── KeyboardLayout.kt         Pure letter-label + row-alignment rules
+│   ├── KeyboardPrimitives.kt     Pure shift/page rules
+│   ├── SuggestionEngine.kt       Pure suggestion + learning engine (no Android)
+│   ├── SuggestionStrip.kt        The strip view (reused cells, no re-layout)
+│   ├── BanglaWords.kt            Curated Banglish→Bangla dictionary (pure)
+│   ├── BanglaTransliterator.kt   Dictionary + spelling rules engine (pure)
 │   ├── KeyView.kt                Rectangular key widget with pressed state
 │   └── Palette.kt                Light/dark colors
 └── res/
@@ -89,10 +117,29 @@ android/app/src/main/
     └── drawable/launch_background.xml
 ```
 
-## Layout regression tests
+## Banglish (Bangla typing)
 
-The shift-label and row-alignment rules are pure Kotlin and can be tested
-without an emulator:
+Set **Typing language → Banglish** in the app. Nothing else changes: the same
+keys, the same speed. What happens per word:
+
+| You type | Strip shows | After space |
+|---|---|---|
+| `ami` | আমি | আমি |
+| `kemon` | কেমন | কেমন |
+| `ghurte` (not in the dictionary) | ঘুরতে | ঘুরতে |
+| `123` | — | ১২৩ |
+
+Why a dictionary *and* rules: Bangla transliteration is ambiguous — "choto" is
+ছোট (retroflex ট), "dhonnobad" is ধন্যবাদ (conjunct ন্য), "tomar" is তোমার.
+Letter-by-letter rules can never recover those, so the common words are stored
+with their exact spelling and the rules cover everything else. Words are
+converted only when the field really still ends with what the keyboard typed,
+so nothing else in your sentence is ever touched.
+
+## Layout + typing regression tests
+
+The shift/page rules, the tap queue and the row/label rules are pure Kotlin
+and can be tested without an emulator:
 
 ```bash
 ./scripts/test_keyboard_layout.sh   # requires kotlinc + java on PATH
@@ -182,7 +229,9 @@ flutter build apk --debug      # or --release with signing config
 | Concern | API used |
 |---|---|
 | Key grid | `onCreateInputView()` returns a `LinearLayout` of `KeyView`s |
-| Insert a character | `currentInputConnection.commitText("a", 1)` |
+| Key touch | `KeyView.onTouchEvent` (per-pointer, slop-free, multi-touch) |
+| Insert a character | `currentInputConnection.commitText("a", 1)` — synchronous, immediately |
+| Suggestions | `SuggestionEngine` (pure) + `SuggestionStrip` (one reused cell per slot) |
 | Backspace | `deleteSurroundingText(1, 0)` (repeat via `Handler`) |
 | Enter | `sendDefaultEditorAction(true)`, fallback to raw `KEYCODE_ENTER` |
 | Field type detection | `onStartInputView(EditorInfo)` (`TYPE_CLASS_NUMBER`, `…_PASSWORD`) |

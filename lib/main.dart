@@ -16,6 +16,7 @@ const String appTitle = 'OneLiton Keyboard';
 const String kPrefHaptics = 'haptics';
 const String kPrefSound = 'sound';
 const String kPrefTheme = 'theme';
+const String kPrefLanguage = 'language';
 const String kPrefGeminiKey = 'gemini_api_key';
 const String kPrefModels = 'gemini_models';
 
@@ -65,6 +66,9 @@ class _SettingsScreenState extends State<SettingsScreen>
   bool _sound = false;
   String _theme = 'system';
 
+  /// 'english' (default) or 'banglish' — Banglish types Bangla.
+  String _language = 'english';
+
   // Voice input (Gemini BYOK)
   String _apiKey = '';
   final List<Map<String, dynamic>> _models = [];
@@ -104,6 +108,7 @@ class _SettingsScreenState extends State<SettingsScreen>
       _haptics = prefs.getBool(kPrefHaptics) ?? true;
       _sound = prefs.getBool(kPrefSound) ?? false;
       _theme = prefs.getString(kPrefTheme) ?? 'system';
+      _language = prefs.getString(kPrefLanguage) ?? 'english';
       _apiKey = prefs.getString(kPrefGeminiKey) ?? '';
       _apiKeyController.text = _apiKey;
     });
@@ -198,6 +203,12 @@ class _SettingsScreenState extends State<SettingsScreen>
     setState(() => _haptics = value);
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(kPrefHaptics, value);
+  }
+
+  Future<void> _saveLanguage(String value) async {
+    setState(() => _language = value);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(kPrefLanguage, value);
   }
 
   Future<void> _saveSound(bool value) async {
@@ -336,6 +347,72 @@ class _SettingsScreenState extends State<SettingsScreen>
               enabled: _imeEnabled,
               onOpenSettings: _openImeSettings,
               onShowPicker: _showImePicker,
+            ),
+            const SizedBox(height: 16),
+            Card(
+              child: Padding(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text('Typing language',
+                              style: textTheme.titleMedium),
+                        ),
+                        if (_language == 'banglish')
+                          const Text('বাংলা',
+                              style: TextStyle(
+                                  fontSize: 18, fontWeight: FontWeight.w600)),
+                      ],
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      _language == 'banglish'
+                          ? 'Banglish — type "ami kemon achi" and get '
+                              '"আমি কেমন আছি"'
+                          : 'English — plain QWERTY',
+                      style: textTheme.bodySmall,
+                    ),
+                    const SizedBox(height: 12),
+                    Row(
+                      children: [
+                        ('english', 'English', 'A'),
+                        ('banglish', 'Banglish', 'অ'),
+                      ].map((option) {
+                        return Expanded(
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 4),
+                            child: ChoiceChip(
+                              label: Row(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  Text(option.$3,
+                                      style: const TextStyle(fontSize: 16)),
+                                  const SizedBox(width: 8),
+                                  Text(option.$2),
+                                ],
+                              ),
+                              selected: _language == option.$1,
+                              onSelected: (_) => _saveLanguage(option.$1),
+                            ),
+                          ),
+                        );
+                      }).toList(),
+                    ),
+                    if (_language == 'banglish') ...[
+                      const SizedBox(height: 10),
+                      Text(
+                        'The suggestion strip above the keys shows the Bangla '
+                        'spelling of the word you are typing. Tap it to accept.',
+                        style: textTheme.bodySmall,
+                      ),
+                    ],
+                  ],
+                ),
+              ),
             ),
             const SizedBox(height: 16),
             Card(
