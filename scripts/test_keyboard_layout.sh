@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 #
-# Runs the pure-JVM keyboard layout regressions (shift labels + row alignment).
+# Runs the pure-JVM keyboard regressions:
+#   shift labels + row alignment, shift states (one-shot / locked),
+#   the fast-typing tap queue, and the one-symbol-then-letters rule.
 # Requires `kotlinc` and `java` on PATH (or KOTLINC / JAVA overrides).
 #
 set -euo pipefail
@@ -13,6 +15,7 @@ trap 'rm -rf "$OUT"' EXIT
 
 "$KOTLINC" \
   "$ROOT/android/app/src/main/kotlin/com/example/keyboard/KeyboardLayout.kt" \
+  "$ROOT/android/app/src/main/kotlin/com/example/keyboard/KeyboardPrimitives.kt" \
   "$ROOT/test/keyboard/KeyboardLayoutTest.kt" \
   -include-runtime -d "$OUT/keyboard-layout-tests.jar"
 

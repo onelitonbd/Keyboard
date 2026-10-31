@@ -52,11 +52,19 @@ app is the settings/launcher UI; the keyboard itself is a native Kotlin
 - Two symbol pages (1234 page included) + `=\<` alternate symbol set
 - Bottom row: `?123` · emoji · globe (opens the system IME picker) ·
   "English" spacebar · `.` · return icon
-- Toggle shift (long-press = one-shot); key labels switch between lowercase
-  and uppercase immediately, auto-capitalize after `. ! ?`
+- **Shift, iPhone-style**: tap once = the *next letter only* is upper-case
+  (then it drops back by itself), tap twice = locked upper-case until you tap
+  Shift again (long-press also locks). Labels switch lowercase ⇄ uppercase
+  instantly, auto-capitalize after `. ! ?` and at the start of a field
 - Rectangular keys with small 6dp corners, even gutters, a centered home row,
   and accent-colored shift / return states
-- Backspace with long-press auto-repeat
+- **Fast-typing safe**: keys fire however far your thumb slides (no touch-slop
+  cancellation), both thumbs can type at once, and every tap is kept in order
+  and paced instead of being dropped when a heavy app lags
+- **One symbol, then straight back to letters**: `?123` closes itself after a
+  single number/symbol, so you never have to hunt for ABC mid-sentence
+  (`ABC` still works, and a dedicated number field keeps the number page)
+- Backspace with long-press auto-repeat (stops the moment you lift or slide off)
 - Auto-switches to the number layout in number/datetime fields
 - Enter key respects the field's action (`Done` / `Go` / `Send` / `Next` …)
 - Haptic feedback + optional key sound (toggles in the app)
@@ -71,7 +79,8 @@ app is the settings/launcher UI; the keyboard itself is a native Kotlin
 ```
 lib/main.dart                     Flutter settings app + MethodChannel
 test/widget_test.dart             Smoke test for the settings screen
-test/keyboard/KeyboardLayoutTest.kt  JVM tests for shift labels + row alignment
+test/keyboard/KeyboardLayoutTest.kt  JVM tests: shift labels/rows, shift states,
+                                     fast-typing tap queue, symbol-page return
 scripts/check_toolchain.sh        Verifies local Flutter/JDK/SDK versions
 scripts/test_keyboard_layout.sh   Runs the keyboard layout regressions
 android/app/src/main/
@@ -80,6 +89,7 @@ android/app/src/main/
 │   ├── MainActivity.kt           Flutter host activity (channel: oneliton/keyboard)
 │   ├── KeyboardService.kt        The IME: layout, key handling, text commit
 │   ├── KeyboardLayout.kt         Pure letter-label + row-alignment rules
+│   ├── KeyboardPrimitives.kt     Pure shift/page rules + the tap queue
 │   ├── KeyView.kt                Rectangular key widget with pressed state
 │   └── Palette.kt                Light/dark colors
 └── res/
@@ -89,10 +99,10 @@ android/app/src/main/
     └── drawable/launch_background.xml
 ```
 
-## Layout regression tests
+## Layout + typing regression tests
 
-The shift-label and row-alignment rules are pure Kotlin and can be tested
-without an emulator:
+The shift/page rules, the tap queue and the row/label rules are pure Kotlin
+and can be tested without an emulator:
 
 ```bash
 ./scripts/test_keyboard_layout.sh   # requires kotlinc + java on PATH
@@ -182,7 +192,8 @@ flutter build apk --debug      # or --release with signing config
 | Concern | API used |
 |---|---|
 | Key grid | `onCreateInputView()` returns a `LinearLayout` of `KeyView`s |
-| Insert a character | `currentInputConnection.commitText("a", 1)` |
+| Key touch | `KeyView.onTouchEvent` (per-pointer, slop-free, multi-touch) |
+| Insert a character | `currentInputConnection.commitText("a", 1)` via one ordered, paced queue |
 | Backspace | `deleteSurroundingText(1, 0)` (repeat via `Handler`) |
 | Enter | `sendDefaultEditorAction(true)`, fallback to raw `KEYCODE_ENTER` |
 | Field type detection | `onStartInputView(EditorInfo)` (`TYPE_CLASS_NUMBER`, `…_PASSWORD`) |

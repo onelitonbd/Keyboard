@@ -96,6 +96,16 @@ else
 fi
 echo
 
+# --- Kotlin compiler (layout/behaviour tests) -------------------------------
+echo "Kotlin compiler"
+if command -v kotlinc >/dev/null 2>&1; then
+  KV="$(kotlinc -version 2>&1 | sed -E 's/.*kotlinc-jvm:? *([0-9.]+).*/\1/' | head -n1)"
+  ok "kotlinc ${KV:-found} (needed by scripts/test_keyboard_layout.sh)"
+else
+  warn "kotlinc not found — ./scripts/test_keyboard_layout.sh cannot run (CI installs it)."
+fi
+echo
+
 # --- Summary ---------------------------------------------------------------
 if [ "$FAIL" -gt 0 ]; then
   echo "Result: FAILED ($FAIL hard issue(s), $WARN warning(s)) — fix the ✗ items above, then build."

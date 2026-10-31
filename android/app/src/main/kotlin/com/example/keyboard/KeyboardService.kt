@@ -10,13 +10,13 @@ import android.media.AudioManager
 import android.media.MediaRecorder
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.text.InputType
 import android.util.Base64
 import android.util.Log
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.KeyEvent
-import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
@@ -32,6 +32,7 @@ import com.example.keyboard.KeyboardLayout.NUMBERS
 import com.example.keyboard.KeyboardLayout.letterLabel
 import com.example.keyboard.KeyboardLayout.secondRowInset
 import org.json.JSONArray
+import java.util.ArrayDeque
 import java.io.File
 
 /**
@@ -49,13 +50,40 @@ class KeyboardService : InputMethodService() {
     private val handler = Handler(Looper.getMainLooper())
 
     private var container: LinearLayout? = null
-    private var enterKey: KeyView? = null
 
-    private var isShifted = false
-    private var oneShotShift = false
+    private var shift = ShiftState.OFF
+    private var lastShiftTapAt = 0L
+
+    /** True when the previous key event was a Shift tap (double-tap = lock). */
+    private var lastEventWasShift = false
     private var symbolAlt = false
     private var page = Page.LETTERS
     private var passwordField = false
+
+    /**
+     * True when the symbol page was forced open because the target field is a
+     * number/datetime field — then a symbol tap returns to the symbol page
+     * instead of the letters page (a numeric field has no letters to type).
+     */
+    private var numberFieldPage = false
+
+    // ---- Fast-typing path -------------------------------------------------
+    // Every tap that types goes through ONE ordered queue with a minimum gap.
+    // A fast typist used to outrun the target app: its re-layout lagged behind
+    // our commits, taps raced the main thread, and letters went missing. Now
+    // taps are kept (never dropped), started in the order they were made, and
+    // spaced so the app can consume each one.
+    private val tapQueue = GestureQueue<() -> Unit>(TAP_GAP_MS)
+
+    /** Last two committed characters — sentence detection without binder calls. */
+    private val recentChars = ArrayDeque<Char>()
+    private val pumpTaps = Runnable {
+        tapQueue.pump(SystemClock.uptimeMillis()) { action -> action() }
+    }
+
+    /** Keys whose label flips with shift — updated in place, never rebuilt. */
+    private val letterKeys = ArrayList<Pair<KeyView, String>>()
+    private var shiftKeyView: KeyView? = null
 
     // Voice dictation state (Gemini BYOK)
     private var voiceState = VoiceState.IDLE
@@ -72,7 +100,10 @@ class KeyboardService : InputMethodService() {
 
     private val backspaceRepeat = object : Runnable {
         override fun run() {
-            currentInputConnection?.deleteSurroundingText(1, 0)
+            commitCell {
+                currentInputConnection?.deleteSurroundingText(1, 0)
+                recentChars.pollLast()
+            }
             handler.postDelayed(this, BACKSPACE_REPEAT_MS)
         }
     }
@@ -107,6 +138,7 @@ class KeyboardService : InputMethodService() {
 
     override fun onDestroy() {
         stopBackspaceRepeat()
+        cancelPendingTyping()
         cancelVoice()
         super.onDestroy()
     }
@@ -138,6 +170,7 @@ class KeyboardService : InputMethodService() {
     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
         super.onStartInputView(info, restarting)
         Log.d(TAG, "onStartInputView inputType=${info?.inputType} restarting=$restarting")
+        cancelPendingTyping()
         loadPrefs()
         val type = info?.inputType ?: 0
         // SDK 35+ moved the input-type constants into android.text.InputType
@@ -149,9 +182,12 @@ class KeyboardService : InputMethodService() {
         passwordField =
             (type and InputType.TYPE_MASK_VARIATION) ==
                 InputType.TYPE_TEXT_VARIATION_PASSWORD
-        isShifted = false
-        oneShotShift = false
+        shift = ShiftState.OFF
+        lastShiftTapAt = 0L
+        lastEventWasShift = false
+        recentChars.clear()
         symbolAlt = false
+        numberFieldPage = numeric
         page = if (numeric) Page.SYMBOLS_1 else Page.LETTERS
         try {
             // refresh key/model so the toolbar status is accurate
@@ -160,6 +196,9 @@ class KeyboardService : InputMethodService() {
         } catch (t: Throwable) {
             Log.e(TAG, "rebuild failed", t)
         }
+        // A sentence usually starts with a capital: arm one-shot shift in text
+        // fields (never in password fields, where it would leak the case).
+        if (!numeric && !passwordField) setShift(ShiftState.ONESHOT)
     }
 
     // NOTE: the globe-ish "IME switcher" button Android sometimes draws in the
@@ -172,6 +211,7 @@ class KeyboardService : InputMethodService() {
     override fun onFinishInput() {
         super.onFinishInput()
         stopBackspaceRepeat()
+        cancelPendingTyping()
         // the field went away — a half-recorded dictation is useless
         cancelVoice()
     }
@@ -189,8 +229,15 @@ class KeyboardService : InputMethodService() {
 
     private fun rebuild() {
         val root = container ?: return
+        // Reset gesture state that belonged to the old keys (this also runs
+        // mid-press when Shift/symbol keys swap the grid).
+        stopBackspaceRepeat()
+        root.jumpDrawablesToCurrentState()
         root.setBackgroundColor(palette().background)
         root.removeAllViews()
+        // Fresh grid: forget the old key references (the views are detached).
+        letterKeys.clear()
+        shiftKeyView = null
         root.addView(toolbarRow())
         when (page) {
             Page.LETTERS -> {
@@ -336,9 +383,9 @@ class KeyboardService : InputMethodService() {
 
     private fun bottomRowLetters(): LinearLayout {
         val mode = makeKey(weight = 1.3f, wide = true, label = "?123", sp = 13f, bold = true, rowHeightDp = BOTTOM_ROW_DP) {
-            page = Page.SYMBOLS_1
-            symbolAlt = false
-            rebuild()
+            // Not a number field: the symbol page closes after one tap.
+            numberFieldPage = false
+            openSymbols()
         }
         val emoji = makeKey(weight = 1f, wide = true, iconRes = R.drawable.ic_sticker, rowHeightDp = BOTTOM_ROW_DP) {
             Log.d(TAG, "emoji page: not implemented yet")
@@ -348,25 +395,23 @@ class KeyboardService : InputMethodService() {
                 .showInputMethodPicker()
         }
         val space = makeKey(weight = 3f, label = "English", sp = 13f, rowHeightDp = BOTTOM_ROW_DP) {
-            commitRaw(" ")
+            commitCell { commitSymbol(" ") }
         }
         val dot = makeKey(weight = 1f, wide = true, label = ".", sp = 22f, rowHeightDp = BOTTOM_ROW_DP) {
-            commitRaw(".")
+            commitCell { commitSymbol(".") }
         }
-        enterKey = makeKey(weight = 1.5f, wide = true, accent = true, iconRes = R.drawable.ic_enter, rowHeightDp = BOTTOM_ROW_DP) {
+        val enterKey = makeKey(weight = 1.5f, wide = true, accent = true, iconRes = R.drawable.ic_enter, rowHeightDp = BOTTOM_ROW_DP) {
             pressEnter()
         }
-        return rowOf(mode, emoji, globe, space, dot, enterKey!!, heightDp = BOTTOM_ROW_DP)
+        return rowOf(mode, emoji, globe, space, dot, enterKey, heightDp = BOTTOM_ROW_DP)
     }
 
     private fun bottomRowSymbols(pageTarget: String): LinearLayout {
         val abc = makeKey(weight = 1.3f, wide = true, label = "ABC", sp = 13f, bold = true, rowHeightDp = BOTTOM_ROW_DP) {
-            page = Page.LETTERS
-            symbolAlt = false
-            rebuild()
+            returnToLetters()
         }
         val comma = makeKey(weight = 1f, wide = true, label = ",", sp = 22f, rowHeightDp = BOTTOM_ROW_DP) {
-            commitRaw(",")
+            commitCell(returnAfterSymbol = true) { commitSymbol(",") }
         }
         val pageKey = makeKey(weight = 1f, wide = true, label = pageTarget, sp = 11f, bold = true, rowHeightDp = BOTTOM_ROW_DP) {
             page = if (page == Page.SYMBOLS_1) Page.SYMBOLS_2 else Page.SYMBOLS_1
@@ -374,61 +419,85 @@ class KeyboardService : InputMethodService() {
             rebuild()
         }
         val space = makeKey(weight = 3f, label = "English", sp = 13f, rowHeightDp = BOTTOM_ROW_DP) {
-            commitRaw(" ")
+            commitCell(returnAfterSymbol = true) { commitSymbol(" ") }
         }
         val dot = makeKey(weight = 1f, wide = true, label = ".", sp = 22f, rowHeightDp = BOTTOM_ROW_DP) {
-            commitRaw(".")
+            commitCell(returnAfterSymbol = true) { commitSymbol(".") }
         }
-        enterKey = makeKey(weight = 1.5f, wide = true, accent = true, iconRes = R.drawable.ic_enter, rowHeightDp = BOTTOM_ROW_DP) {
+        val enterKey = makeKey(weight = 1.5f, wide = true, accent = true, iconRes = R.drawable.ic_enter, rowHeightDp = BOTTOM_ROW_DP) {
             pressEnter()
         }
-        return rowOf(abc, comma, pageKey, space, dot, enterKey!!, heightDp = BOTTOM_ROW_DP)
+        return rowOf(abc, comma, pageKey, space, dot, enterKey, heightDp = BOTTOM_ROW_DP)
     }
 
     private fun letterKey(c: String, superDigit: String?): KeyView {
         // The visible label must follow shift just like the committed character.
-        val label = letterLabel(c, isShifted)
-        val key = makeKey(weight = 1f, label = label, sp = 21f, superScript = superDigit) { commitChar(c) }
+        val label = letterLabel(c, shift.isUpper)
+        val key = makeKey(weight = 1f, label = label, sp = 21f, superScript = superDigit) {
+            typeLetter(c)
+        }
+        // Shift changes the label, not the layout: label in place, no rebuild.
+        letterKeys.add(key to c)
         if (superDigit != null) {
             // Gboard-style: tap = letter, long-press = the superscript number
             key.setOnLongClickListener {
-                commitRaw(superDigit)
+                commitCell(returnAfterSymbol = true) { commitSymbol(superDigit) }
                 true
             }
         }
         return key
     }
 
-    private fun shiftKey(): KeyView =
-        makeKey(weight = EDGE_KEY_WEIGHT, wide = true, active = isShifted, iconRes = R.drawable.ic_shift) {
-            isShifted = !isShifted
-            oneShotShift = false
-            rebuild()
-        }.also { key ->
-            key.setOnLongClickListener {
-                // one-shot shift: capitalize only the next character
-                isShifted = true
-                oneShotShift = true
-                rebuild()
-                true
-            }
+    private fun shiftKey(): KeyView {
+        val key = makeKey(
+            weight = EDGE_KEY_WEIGHT,
+            wide = true,
+            active = shift.isUpper,
+            iconRes = R.drawable.ic_shift
+        ) {
+            onShiftTap()
         }
+        // Long-press = lock upper-case until the next Shift tap. (Same end
+        // state as a double tap, for users who reach for the hold instead.)
+        key.setOnLongClickListener {
+            setShift(ShiftState.LOCKED)
+            true
+        }
+        shiftKeyView = key
+        return key
+    }
+
+    /**
+     * A Shift tap is a double tap when the *previous* key event was also a
+     * Shift tap and it came within [ShiftState.DOUBLE_TAP_MS]. Typing any
+     * other key clears that, so a stale first tap can never pair with a new
+     * one. The decision is made when the tap is serviced, so it works whether
+     * the taps arrive one per frame or two while the queue is busy.
+     */
+    private fun onShiftTap() {
+        queueTap {
+            val now = SystemClock.uptimeMillis()
+            val doubleTap =
+                lastEventWasShift && now - lastShiftTapAt <= ShiftState.DOUBLE_TAP_MS
+            lastShiftTapAt = now
+            lastEventWasShift = true
+            setShift(resolveShiftTap(shift, doubleTap))
+        }
+    }
 
     private fun backspaceKey(): KeyView {
         val key = makeKey(weight = EDGE_KEY_WEIGHT, wide = true, iconRes = R.drawable.ic_backspace) {
-            currentInputConnection?.deleteSurroundingText(1, 0)
+            commitCell {
+                currentInputConnection?.deleteSurroundingText(1, 0)
+                recentChars.pollLast()
+            }
         }
+        // KeyView handles the finger; we only need to know the moment it
+        // leaves this key so the repeat stops exactly then.
+        key.onRelease = { stopBackspaceRepeat() }
         key.setOnLongClickListener {
             startBackspaceRepeat()
             true
-        }
-        key.setOnTouchListener { _, event ->
-            if (event.action == MotionEvent.ACTION_UP ||
-                event.action == MotionEvent.ACTION_CANCEL
-            ) {
-                stopBackspaceRepeat()
-            }
-            false
         }
         return key
     }
@@ -437,7 +506,11 @@ class KeyboardService : InputMethodService() {
         s.split(" ").map { symbolKey(it) }.toTypedArray()
 
     private fun symbolKey(c: String): KeyView =
-        makeKey(weight = 1f, label = c, sp = 18f) { commitRaw(c) }
+        makeKey(weight = 1f, label = c, sp = 18f) {
+            // One symbol (or number) and the symbol page closes by itself —
+            // you asked for a number, you get back to typing immediately.
+            commitCell(returnAfterSymbol = true) { commitSymbol(c) }
+        }
 
     private fun makeKey(
         weight: Float,
@@ -488,10 +561,11 @@ class KeyboardService : InputMethodService() {
             labelColor = if (highlighted) p.onAccent else p.keyText,
             superColor = if (highlighted) p.onAccent else p.superColor
         )
-        key.setOnClickListener {
-            if (onClick == null) return@setOnClickListener
-            onKeyFeedback(key)
-            onClick()
+        key.onTap = {
+            if (onClick != null) {
+                onKeyFeedback(key)
+                onClick.invoke()
+            }
         }
         return key
     }
@@ -621,6 +695,7 @@ class KeyboardService : InputMethodService() {
                 voiceState = VoiceState.IDLE
                 if (text != null) {
                     ic?.commitText(text, 1)
+                    rememberCommitted(text)
                     Log.d(TAG, "voice: committed ${text.length} chars")
                     updateVoiceStatus()
                 } else {
@@ -826,48 +901,144 @@ class KeyboardService : InputMethodService() {
 
     // region Text output
 
-    private fun commitChar(c: String) {
-        val ic = currentInputConnection ?: return
-        var out = c
-        if (isShifted && out.length == 1 && out[0].isLetter()) {
-            out = out.uppercase()
+    /**
+     * Queues one typing action on the single ordered fast-typing path.
+     *
+     * A tap is started immediately when the keyboard is keeping up; when taps
+     * arrive faster than [TAP_GAP_MS], they wait their turn in arrival order
+     * and [pumpTaps] starts them. Nothing is dropped and the order you typed
+     * is the order that lands in the field.
+     */
+    private fun queueTap(action: () -> Unit) {
+        if (tapQueue.add(action, SystemClock.uptimeMillis())) {
+            action()
+        } else {
+            handler.removeCallbacks(pumpTaps)
+            handler.postDelayed(pumpTaps, TAP_GAP_MS)
         }
-        ic.commitText(out, 1)
-        Log.d(TAG, "commit '$out'")
-        if (oneShotShift) {
-            isShifted = false
-            oneShotShift = false
-            rebuild()
+    }
+
+    /** A tap that types something: resets the double-tap shift tracking. */
+    private fun commitCell(returnAfterSymbol: Boolean = false, commit: () -> Unit) {
+        queueTap {
+            lastEventWasShift = false
+            commit()
+            if (returnAfterSymbol) closeSymbolsAfterTap()
         }
+    }
+
+    private fun typeLetter(letter: String) {
+        commitCell {
+            val upper = shift.isUpper
+            var out = letter
+            if (upper && out.length == 1 && out[0].isLetter()) out = out.uppercase()
+            currentInputConnection?.commitText(out, 1)
+            rememberCommitted(out)
+            Log.d(TAG, "commit '$out' shift=$shift")
+            // One-shot shift is consumed by the letter it capitalised. The
+            // label flips in place — rebuilding the grid here would detach the
+            // key the next thumb is already pressing (the "fast typing drops
+            // letters" bug).
+            if (upper && shift == ShiftState.ONESHOT) {
+                shift = ShiftState.OFF
+                applyShiftUi()
+            }
+        }
+    }
+
+    /** A symbol, number, space or dot — committed exactly as shown. */
+    private fun commitSymbol(text: String) {
+        currentInputConnection?.commitText(text, 1)
+        rememberCommitted(text)
         maybeAutoCapitalize()
     }
 
-    private fun commitRaw(text: String) {
-        currentInputConnection?.commitText(text, 1)
-        Log.d(TAG, "commit raw '$text'")
+    /**
+     * The last (up to) two characters this keyboard committed.
+     *
+     * Auto-capitalisation used to ask the target app for the text before the
+     * cursor on every single letter — a second binder round-trip per key, on
+     * the very path that has to keep up with a fast typist. Tracking our own
+     * output locally gives the same "after `. ` `! ` `? `" rule for free.
+     */
+    private fun rememberCommitted(text: String) {
+        for (c in text) {
+            recentChars.addLast(c)
+            while (recentChars.size > 2) recentChars.removeFirst()
+        }
+    }
+
+    /** Arm one-shot shift when the field is at the end of a sentence. */
+    private fun maybeAutoCapitalize() {
+        if (passwordField || page != Page.LETTERS || shift != ShiftState.OFF) return
+        if (recentChars.size < 2) return
+        val last = recentChars.last()
+        val before = recentChars.first()
+        if (last == ' ' && before in ".!?") setShift(ShiftState.ONESHOT)
+    }
+
+    /**
+     * The symbol page is **single-shot**: pick one number/symbol and the
+     * letter grid comes straight back, so you never have to hunt for ABC
+     * between a `:` and the next word. It stays only when the field itself is
+     * a number/datetime field (there are no letters to go back to).
+     */
+    private fun closeSymbolsAfterTap() {
+        if (page == Page.LETTERS) return
+        page = if (numberFieldPage) Page.SYMBOLS_1 else Page.LETTERS
+        symbolAlt = false
+        rebuild()
+    }
+
+    private fun openSymbols() {
+        page = Page.SYMBOLS_1
+        symbolAlt = false
+        rebuild()
+    }
+
+    private fun returnToLetters() {
+        numberFieldPage = false
+        page = Page.LETTERS
+        symbolAlt = false
+        rebuild()
     }
 
     private fun pressEnter() {
         val ic = currentInputConnection ?: return
+        closeSymbolsAfterTap()
         if (!sendDefaultEditorAction(true)) {
             ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER))
             ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER))
         }
     }
 
-    /** Capitalize the next letter after ". " / "! " / "? ". */
-    private fun maybeAutoCapitalize() {
-        if (isShifted || passwordField || page != Page.LETTERS) return
-        val before = currentInputConnection?.getTextBeforeCursor(2, 0)?.toString()
-            ?: return
-        if (before.length >= 2 &&
-            before[before.length - 1] == ' ' &&
-            before[before.length - 2] in ".!?"
-        ) {
-            isShifted = true
-            oneShotShift = true
-            rebuild()
+    // ---- Shift -----------------------------------------------------------
+
+    private fun setShift(next: ShiftState) {
+        if (shift == next) return
+        shift = next
+        applyShiftUi()
+    }
+
+    /** Updates the Shift key + every letter label in place (no re-layout). */
+    private fun applyShiftUi() {
+        val upper = shift.isUpper
+        shiftKeyView?.active = upper
+        for ((key, letter) in letterKeys) {
+            key.setLabel(letterLabel(letter, upper))
         }
+    }
+
+    /**
+     * Everything a half-typed burst would have done is dropped, not replayed:
+     * used when the field changes/disappears or the keyboard is torn down, so
+     * queued letters can never land in the wrong app.
+     */
+    private fun cancelPendingTyping() {
+        handler.removeCallbacks(pumpTaps)
+        tapQueue.clear()
+        lastEventWasShift = false
+        lastShiftTapAt = 0L
     }
 
     // endregion
@@ -978,10 +1149,15 @@ class KeyboardService : InputMethodService() {
         const val KEY_MARGIN_DP = 2
         const val KEY_CORNER_RADIUS_DP = 6f
         const val BREATH_BAR_DP = 36
+        /**
+         * Minimum gap between two typing actions. Caps the input pace at
+         * 1000 / 12 ≈ 83 keys per second — far above human thumb speed, far
+         * inside what a busy target app can consume without dropping input.
+         */
+        const val TAP_GAP_MS = 12L
         const val BACKSPACE_START_MS = 400L
         const val BACKSPACE_REPEAT_MS = 55L
 
-        private enum class Page { LETTERS, SYMBOLS_1, SYMBOLS_2 }
         private enum class VoiceState { IDLE, RECORDING, TRANSCRIBING }
     }
 }
