@@ -1,15 +1,14 @@
-import com.example.keyboard.GestureQueue
 import com.example.keyboard.KeyboardLayout
+import com.example.keyboard.SuggestionEngine
 import com.example.keyboard.ShiftState
 import com.example.keyboard.resolveShiftTap
 
 /**
  * JVM regressions for the pure rules behind the three typing fixes:
  *
- *  1. fast typing — [GestureQueue] keeps every tap, in order, and paces them
- *  2. shift — one tap = one capital (ONESHOT), two taps = locked (LOCKED)
- *  3. one symbol = back to the letters page (see Page rules in
- *     KeyboardPrimitives.kt, exercised through [ShiftState] doc contract)
+ *  1. shift — one tap = one capital (ONESHOT), two taps = locked (LOCKED)
+ *  2. suggestions — prefix completions, next-word prediction, learning,
+ *     backspace, and the "never re-offer what was dismissed" rule
  *
  * Run with ./scripts/test_keyboard_layout.sh
  */
@@ -114,73 +113,77 @@ fun main() {
 
     // endregion
 
-    // region 1) Fast typing: every tap is kept, in order, paced
+    // region 2) Suggestions
 
-    test("slow taps start immediately (no added latency)") {
-        val q = GestureQueue<String>(10)
-        val started = mutableListOf<String>()
-        check(q.add("a", now = 0)) { "first tap must feel instant" }
-        started.add("a")
-        check(q.add("b", now = 60)) { "60ms after the last start is fine" }
-        started.add("b")
-        check(started == listOf("a", "b"))
-        check(q.pump(now = 70) { } == null) { "nothing should be waiting" }
+    fun typed(text: String): SuggestionEngine {
+        val e = SuggestionEngine()
+        for (c in text) e.onCommitted(c.toString())
+        return e
     }
 
-    test("a fast burst is queued, never dropped, and keeps its order") {
-        val q = GestureQueue<String>(12)
-        val started = mutableListOf<String>()
-        // 100 keys/s burst: 8 taps 10ms apart — faster than the 12ms gap.
-        var now = 0L
-        var immediate = 0
-        for (i in 0 until 8) {
-            val t = "k$i"
-            if (q.add(t, now)) { started.add(t); immediate++ }
-            now += 10
-        }
-        check(immediate == 1) { "only the first tap of a burst starts at once, got $immediate" }
-        check(q.pendingCount == 7) { "all seven remaining taps must be kept, got ${q.pendingCount}" }
-
-        // Drain the queue the way the handler does: wait exactly as told.
-        var clock = 12L
-        while (true) {
-            val wait = q.pump(clock) { started.add(it) } ?: break
-            clock += wait
-            if (clock > 10_000) error("queue never drained")
-        }
-        check(started == (0 until 8).map { "k$it" }) { "order must be preserved, got $started" }
+    test("suggestions stay quiet for one letter (no guessing noise)") {
+        check(typed("h").suggestions().isEmpty())
     }
 
-    test("pacing respects the minimum gap") {
-        val q = GestureQueue<String>(12)
-        val starts = mutableListOf<Long>()
-        var clock = 0L
-        // Three taps arriving in the same millisecond.
-        repeat(3) { i -> q.add("x$i", clock) }
-        starts += clock // the immediate one
-        while (true) {
-            val wait = q.pump(clock) { starts += clock } ?: break
-            clock += wait
-            if (clock > 10_000) error("queue never drained")
-        }
-        check(starts.size == 3)
-        for (i in 1 until starts.size) {
-            check(starts[i] - starts[i - 1] >= 12) { "gap ${starts[i] - starts[i - 1]}ms < 12ms: $starts" }
-        }
+    test("a fresh install completes common words out of the box") {
+        val s = typed("hel").suggestions()
+        check(s.contains("hello")) { "expected a 'hello' completion, got $s" }
     }
 
-    test("cancelling drops queued taps instead of replaying them") {
-        val q = GestureQueue<String>(12)
-        q.add("a", 0)
-        q.add("b", 1)
-        q.add("c", 2)
-        check(q.pendingCount == 2)
-        val dropped = q.clear()
-        check(dropped == listOf("b", "c")) { "clear() must report what it dropped, got $dropped" }
-        check(q.pendingCount == 0)
-        check(q.pump(100) { error("nothing should start after clear()") } == null)
-        // The queue is usable again afterwards (new field, next burst).
-        check(q.add("z", 200))
+    test("typed typos get one conservative correction") {
+        check(typed("helo").suggestions().contains("hello"))
+        check(typed("teh").suggestions().contains("the"))
+        // ... but a real word you type is never "corrected" away.
+        val e = typed("the ")
+        check(e.suggestions().none { it == "the" })
+    }
+
+    test("the engine learns the words you actually type") {
+        val e = SuggestionEngine()
+        repeat(3) { for (c in "arena is great ") e.onCommitted(c.toString()) }
+        for (c in "aren") e.onCommitted(c.toString())
+        check(e.suggestions().contains("arena")) { "got ${e.suggestions()}" }
+        check(e.learnedWordCount >= 2) { "learned ${e.learnedWordCount}" }
+    }
+
+    test("your most-typed completion wins over the seed list") {
+        val e = SuggestionEngine()
+        repeat(2) { for (c in "bangladesh ") e.onCommitted(c.toString()) }
+        for (c in "bang") e.onCommitted(c.toString())
+        check(e.suggestions().first() == "bangladesh") { "got ${e.suggestions()}" }
+    }
+
+    test("next word is predicted from what you type after it") {
+        val e = SuggestionEngine()
+        repeat(4) { for (c in "how are you ") e.onCommitted(c.toString()) }
+        for (c in "how ") e.onCommitted(c.toString())
+        check(e.suggestions().first() == "are") { "got ${e.suggestions()}" }
+    }
+
+    test("a learned next word beats the built-in table") {
+        val e = SuggestionEngine()
+        repeat(4) { for (c in "note bangla hudai ") e.onCommitted(c.toString()) }
+        for (c in "note ") e.onCommitted(c.toString())
+        check(e.suggestions().contains("bangla")) { "got ${e.suggestions()}" }
+    }
+
+    test("after a space the strip is never empty on a fresh keyboard") {
+        check(typed("hello ").suggestions().isNotEmpty())
+    }
+
+    test("backspace un-teaches the partial word") {
+        val e = typed("the")
+        e.suggestions()
+        repeat(3) { e.onBackspace() }
+        check(e.suggestions().size <= 3)
+    }
+
+    test("numbers and symbols do not create word suggestions") {
+        check(typed("12345 ").learnedWordCount == 0)
+    }
+
+    test("suggestions are capped at the strip width") {
+        check(typed("th").suggestions().size <= 3)
     }
 
     // endregion

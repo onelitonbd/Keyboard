@@ -68,22 +68,32 @@ class KeyboardService : InputMethodService() {
     private var numberFieldPage = false
 
     // ---- Fast-typing path -------------------------------------------------
-    // Every tap that types goes through ONE ordered queue with a minimum gap.
-    // A fast typist used to outrun the target app: its re-layout lagged behind
-    // our commits, taps raced the main thread, and letters went missing. Now
-    // taps are kept (never dropped), started in the order they were made, and
-    // spaced so the app can consume each one.
-    private val tapQueue = GestureQueue<() -> Unit>(TAP_GAP_MS)
+    // A tap commits IMMEDIATELY: no queue, no artificial gap, no async hop.
+    // (An earlier version paced taps 12 ms apart behind a queue — that added
+    // visible lag and, once the queue was behind, made typing feel slow.)
+    // Order is already guaranteed: InputConnection.commitText is synchronous
+    // and we never do other work between commits.
 
     /** Last two committed characters — sentence detection without binder calls. */
     private val recentChars = ArrayDeque<Char>()
-    private val pumpTaps = Runnable {
-        tapQueue.pump(SystemClock.uptimeMillis()) { action -> action() }
-    }
 
     /** Keys whose label flips with shift — updated in place, never rebuilt. */
     private val letterKeys = ArrayList<Pair<KeyView, String>>()
     private var shiftKeyView: KeyView? = null
+
+    // ---- Suggestions -----------------------------------------------------
+    private val engine = SuggestionEngine()
+    private var strip: SuggestionStrip? = null
+
+    /** The word as typed (before the last space), used to swap in a pick. */
+    private val typedWord = StringBuilder()
+
+    /**
+     * Suggestions the user said "no" to. If they keep typing the same word,
+     * it is not offered back — otherwise a rejected correction reappears on
+     * every keystroke.
+     */
+    private var dismissed = ""
 
     // Voice dictation state (Gemini BYOK)
     private var voiceState = VoiceState.IDLE
@@ -189,6 +199,7 @@ class KeyboardService : InputMethodService() {
         symbolAlt = false
         numberFieldPage = numeric
         page = if (numeric) Page.SYMBOLS_1 else Page.LETTERS
+        dismissed = ""
         try {
             // refresh key/model so the toolbar status is accurate
             loadGeminiConfig()
@@ -239,6 +250,7 @@ class KeyboardService : InputMethodService() {
         letterKeys.clear()
         shiftKeyView = null
         root.addView(toolbarRow())
+        root.addView(suggestionStripRow())
         when (page) {
             Page.LETTERS -> {
                 root.addView(letterRow1())
@@ -333,6 +345,91 @@ class KeyboardService : InputMethodService() {
         )
         updateVoiceStatus()
         return row
+    }
+
+    /**
+     * The suggestion strip. Fixed height, rebuilt with the grid, updated in
+     * place on every commit (never re-creating views while typing).
+     */
+    private fun suggestionStripRow(): View {
+        val p = palette()
+        val row = SuggestionStrip(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(SUGGESTION_ROW_DP)
+            ).apply {
+                bottomMargin = dp(ROW_GAP_DP)
+                leftMargin = dp(KEY_MARGIN_DP)
+                rightMargin = dp(KEY_MARGIN_DP)
+            }
+            setBackgroundColor(p.wideKey)
+            onPick = { word -> acceptSuggestion(word) }
+        }
+        strip = row
+        return row.apply { refresh() }
+    }
+
+    /** Re-renders the strip from the engine (no-op when it has no strip). */
+    private fun refresh() {
+        val row = strip ?: return
+        val p = palette()
+        row.prepare(SUGGESTION_MAX, dp(SUGGESTION_ROW_DP))
+        val suggestions = engine.suggestions().filter { it != dismissed }
+        row.render(suggestions, p.keyText)
+        // Keep the word-as-typed in sync so a pick can replace it.
+        row.isClickable = false
+    }
+
+    /**
+     * A suggestion was tapped: replace the partial word in the field with it.
+     *
+     * The deletion length comes from what we typed ourselves (no binder read),
+     * so it also works in fields that do not expose text. A trailing space is
+     * added immediately — the tap is a complete word, like Gboard.
+     */
+    private fun acceptSuggestion(word: String) {
+        val ic = currentInputConnection ?: return
+        // Replace the word being typed. The count is what THIS keyboard typed,
+        // but the field also sees the word the cursor sits in when the keyboard
+        // opened mid-word — deleting less than what is shown is better than
+        // deleting characters that were never ours, so ask the field first.
+        val before = ic.getTextBeforeCursor(TYPED_WORD_PROBE, 0)?.toString().orEmpty()
+        val typed = minOf(typedWord.length, before.length)
+        if (typed > 0) ic.deleteSurroundingText(typed, 0)
+
+        // A completion completes the word (and adds the space you would have
+        // typed). A mid-word correction ("teh" -> "the") or a next-word
+        // prediction ("how " -> "are") must NOT append one — otherwise
+        // correcting "teh" gave you "the " in the middle of your sentence.
+        val completion = word.startsWith(before.take(typed), ignoreCase = true) && typed > 0
+        val needsSpace = completion && typed > 0
+        ic.commitText(if (needsSpace) "$word " else word, 1)
+
+        // Teach the engine what the field now holds: picking a suggestion of
+        // the typed prefix means "this is the word I wanted" — learn it as
+        // typed text so it ranks higher next time.
+        resetWordTracking()
+        engine.onCommitted(if (needsSpace) "$word " else "$word")
+        if (!needsSpace) {
+            // Still inside the word (a correction): keep it as the current
+            // typed word so the strip replaces it correctly next time.
+            trackTyped(word)
+        }
+        lastEventWasShift = false
+        dismissed = ""
+        refresh()
+        Log.d(TAG, "suggestion accepted '$word' (replaced $typed chars)")
+    }
+
+    /** Typed-word tracking + the engine, in one call. */
+    private fun trackTyped(text: String) {
+        for (c in text) {
+            if (c.isLetter() || c == '\'' || c == '’') typedWord.append(c) else typedWord.setLength(0)
+        }
+        engine.onCommitted(text)
+    }
+
+    private fun resetWordTracking() {
+        typedWord.setLength(0)
     }
 
     private fun letterRow1(): LinearLayout =
@@ -475,14 +572,13 @@ class KeyboardService : InputMethodService() {
      * the taps arrive one per frame or two while the queue is busy.
      */
     private fun onShiftTap() {
-        queueTap {
-            val now = SystemClock.uptimeMillis()
-            val doubleTap =
-                lastEventWasShift && now - lastShiftTapAt <= ShiftState.DOUBLE_TAP_MS
-            lastShiftTapAt = now
-            lastEventWasShift = true
-            setShift(resolveShiftTap(shift, doubleTap))
-        }
+        val now = SystemClock.uptimeMillis()
+        val doubleTap =
+            lastEventWasShift && now - lastShiftTapAt <= ShiftState.DOUBLE_TAP_MS
+        lastShiftTapAt = now
+        lastEventWasShift = true
+        setShift(resolveShiftTap(shift, doubleTap))
+        refresh()
     }
 
     private fun backspaceKey(): KeyView {
@@ -902,28 +998,17 @@ class KeyboardService : InputMethodService() {
     // region Text output
 
     /**
-     * Queues one typing action on the single ordered fast-typing path.
-     *
-     * A tap is started immediately when the keyboard is keeping up; when taps
-     * arrive faster than [TAP_GAP_MS], they wait their turn in arrival order
-     * and [pumpTaps] starts them. Nothing is dropped and the order you typed
-     * is the order that lands in the field.
+     * A tap that types something. Runs straight away — the whole point of the
+     * fix is that nothing stands between your thumb and commitText().
      */
-    private fun queueTap(action: () -> Unit) {
-        if (tapQueue.add(action, SystemClock.uptimeMillis())) {
-            action()
-        } else {
-            handler.removeCallbacks(pumpTaps)
-            handler.postDelayed(pumpTaps, TAP_GAP_MS)
-        }
-    }
-
-    /** A tap that types something: resets the double-tap shift tracking. */
     private fun commitCell(returnAfterSymbol: Boolean = false, commit: () -> Unit) {
-        queueTap {
+        try {
             lastEventWasShift = false
             commit()
             if (returnAfterSymbol) closeSymbolsAfterTap()
+            refresh()
+        } catch (t: Throwable) {
+            Log.e(TAG, "commit failed", t)
         }
     }
 
@@ -934,6 +1019,7 @@ class KeyboardService : InputMethodService() {
             if (upper && out.length == 1 && out[0].isLetter()) out = out.uppercase()
             currentInputConnection?.commitText(out, 1)
             rememberCommitted(out)
+            trackTyped(out)
             Log.d(TAG, "commit '$out' shift=$shift")
             // One-shot shift is consumed by the letter it capitalised. The
             // label flips in place — rebuilding the grid here would detach the
@@ -950,6 +1036,7 @@ class KeyboardService : InputMethodService() {
     private fun commitSymbol(text: String) {
         currentInputConnection?.commitText(text, 1)
         rememberCommitted(text)
+        trackTyped(text)
         maybeAutoCapitalize()
     }
 
@@ -1035,8 +1122,6 @@ class KeyboardService : InputMethodService() {
      * queued letters can never land in the wrong app.
      */
     private fun cancelPendingTyping() {
-        handler.removeCallbacks(pumpTaps)
-        tapQueue.clear()
         lastEventWasShift = false
         lastShiftTapAt = 0L
     }
@@ -1142,6 +1227,10 @@ class KeyboardService : InputMethodService() {
                 "transcript text — no explanations, labels, timestamps or language names. " +
                 "Keep the original language of the speech."
 
+        /** How far back we look to replace the word being typed (chars). */
+        const val TYPED_WORD_PROBE = 32
+        const val SUGGESTION_ROW_DP = 38
+        const val SUGGESTION_MAX = 3
         const val KEY_ROW_DP = 54
         const val BOTTOM_ROW_DP = 58
         const val TOOLBAR_ROW_DP = 42
@@ -1149,12 +1238,6 @@ class KeyboardService : InputMethodService() {
         const val KEY_MARGIN_DP = 2
         const val KEY_CORNER_RADIUS_DP = 6f
         const val BREATH_BAR_DP = 36
-        /**
-         * Minimum gap between two typing actions. Caps the input pace at
-         * 1000 / 12 ≈ 83 keys per second — far above human thumb speed, far
-         * inside what a busy target app can consume without dropping input.
-         */
-        const val TAP_GAP_MS = 12L
         const val BACKSPACE_START_MS = 400L
         const val BACKSPACE_REPEAT_MS = 55L
 

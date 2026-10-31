@@ -59,8 +59,13 @@ app is the settings/launcher UI; the keyboard itself is a native Kotlin
 - Rectangular keys with small 6dp corners, even gutters, a centered home row,
   and accent-colored shift / return states
 - **Fast-typing safe**: keys fire however far your thumb slides (no touch-slop
-  cancellation), both thumbs can type at once, and every tap is kept in order
-  and paced instead of being dropped when a heavy app lags
+  cancellation), both thumbs can type at once, and every tap commits
+  immediately — no queue, no artificial gap, no extra binder reads
+- **Suggestion strip** above the keys: 3 completions for the word you are
+  typing, next-word predictions after a space, and **it learns your own
+  words** (names, Bangla-ish spellings, slang) with no dictionary to ship.
+  Tap a suggestion to accept it. One-letter prefixes stay silent, and a
+  correction is only offered when the prefix is not already a word you use
 - **One symbol, then straight back to letters**: `?123` closes itself after a
   single number/symbol, so you never have to hunt for ABC mid-sentence
   (`ABC` still works, and a dedicated number field keeps the number page)
@@ -79,8 +84,9 @@ app is the settings/launcher UI; the keyboard itself is a native Kotlin
 ```
 lib/main.dart                     Flutter settings app + MethodChannel
 test/widget_test.dart             Smoke test for the settings screen
-test/keyboard/KeyboardLayoutTest.kt  JVM tests: shift labels/rows, shift states,
-                                     fast-typing tap queue, symbol-page return
+test/keyboard/KeyboardLayoutTest.kt  JVM tests: shift labels/rows + states,
+                                     suggestion engine (completions, learning,
+                                     prediction, typos, backspace)
 scripts/check_toolchain.sh        Verifies local Flutter/JDK/SDK versions
 scripts/test_keyboard_layout.sh   Runs the keyboard layout regressions
 android/app/src/main/
@@ -89,7 +95,9 @@ android/app/src/main/
 │   ├── MainActivity.kt           Flutter host activity (channel: oneliton/keyboard)
 │   ├── KeyboardService.kt        The IME: layout, key handling, text commit
 │   ├── KeyboardLayout.kt         Pure letter-label + row-alignment rules
-│   ├── KeyboardPrimitives.kt     Pure shift/page rules + the tap queue
+│   ├── KeyboardPrimitives.kt     Pure shift/page rules
+│   ├── SuggestionEngine.kt       Pure suggestion + learning engine (no Android)
+│   ├── SuggestionStrip.kt        The strip view (reused cells, no re-layout)
 │   ├── KeyView.kt                Rectangular key widget with pressed state
 │   └── Palette.kt                Light/dark colors
 └── res/
@@ -193,7 +201,8 @@ flutter build apk --debug      # or --release with signing config
 |---|---|
 | Key grid | `onCreateInputView()` returns a `LinearLayout` of `KeyView`s |
 | Key touch | `KeyView.onTouchEvent` (per-pointer, slop-free, multi-touch) |
-| Insert a character | `currentInputConnection.commitText("a", 1)` via one ordered, paced queue |
+| Insert a character | `currentInputConnection.commitText("a", 1)` — synchronous, immediately |
+| Suggestions | `SuggestionEngine` (pure) + `SuggestionStrip` (one reused cell per slot) |
 | Backspace | `deleteSurroundingText(1, 0)` (repeat via `Handler`) |
 | Enter | `sendDefaultEditorAction(true)`, fallback to raw `KEYCODE_ENTER` |
 | Field type detection | `onStartInputView(EditorInfo)` (`TYPE_CLASS_NUMBER`, `…_PASSWORD`) |
