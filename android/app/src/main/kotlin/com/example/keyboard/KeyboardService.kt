@@ -81,6 +81,16 @@ class KeyboardService : InputMethodService() {
     /** Keys whose label flips with shift — updated in place, never rebuilt. */
     private val letterKeys = ArrayList<Pair<KeyView, String>>()
 
+    // ---- Language --------------------------------------------------------
+    /**
+     * Banglish mode: the letters you type stay Roman, but the suggestion strip
+     * shows the Bangla spelling and picking it (or pressing space) replaces
+     * the word with Bangla. That is the only design that works in every app —
+     * composing Bangla directly would break inside English sentences and in
+     * apps that reject IME composing text.
+     */
+    private var banglish = false
+
     // ---- Suggestions -----------------------------------------------------
     private val engine = SuggestionEngine()
     private var strip: SuggestionStrip? = null
@@ -373,9 +383,12 @@ class KeyboardService : InputMethodService() {
         val row = strip ?: return
         val p = palette()
         row.prepare(SUGGESTION_MAX, dp(SUGGESTION_ROW_DP))
-        val suggestions = engine.suggestions().filter { it != dismissed }
+        val suggestions = if (banglish) {
+            BanglaTransliterator.candidates(typedWord.toString(), SUGGESTION_MAX)
+        } else {
+            engine.suggestions().filter { it != dismissed }
+        }
         row.render(suggestions, p.keyText)
-        // Keep the word-as-typed in sync so a pick can replace it.
         row.isClickable = false
     }
 
@@ -408,7 +421,10 @@ class KeyboardService : InputMethodService() {
         // the typed prefix means "this is the word I wanted" — learn it as
         // typed text so it ranks higher next time.
         resetWordTracking()
-        engine.onCommitted(if (needsSpace) "$word " else "$word")
+        if (!isBangla(word)) {
+            // Roman suggestion (English mode): teach the word engine normally.
+            engine.onCommitted(if (needsSpace) "$word " else "$word")
+        }
         if (!needsSpace) {
             // Still inside the word (a correction): keep it as the current
             // typed word so the strip replaces it correctly next time.
@@ -427,6 +443,9 @@ class KeyboardService : InputMethodService() {
         }
         engine.onCommitted(text)
     }
+
+    private fun isBangla(text: String): Boolean =
+        text.any { it.code in 0x0980..0x09FF }
 
     private fun resetWordTracking() {
         typedWord.setLength(0)
@@ -491,11 +510,16 @@ class KeyboardService : InputMethodService() {
             (getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager)
                 .showInputMethodPicker()
         }
-        val space = makeKey(weight = 3f, label = "English", sp = 13f, rowHeightDp = BOTTOM_ROW_DP) {
-            commitCell { commitSymbol(" ") }
+        val space = makeKey(
+            weight = 3f,
+            label = if (banglish) "বাংলা" else "English",
+            sp = 13f,
+            rowHeightDp = BOTTOM_ROW_DP
+        ) {
+            commitCell { commitSpace() }
         }
         val dot = makeKey(weight = 1f, wide = true, label = ".", sp = 22f, rowHeightDp = BOTTOM_ROW_DP) {
-            commitCell { commitSymbol(".") }
+            commitCell { convertWordIfBanglish(); commitSymbol(".") }
         }
         val enterKey = makeKey(weight = 1.5f, wide = true, accent = true, iconRes = R.drawable.ic_enter, rowHeightDp = BOTTOM_ROW_DP) {
             pressEnter()
@@ -515,11 +539,16 @@ class KeyboardService : InputMethodService() {
             symbolAlt = false
             rebuild()
         }
-        val space = makeKey(weight = 3f, label = "English", sp = 13f, rowHeightDp = BOTTOM_ROW_DP) {
-            commitCell(returnAfterSymbol = true) { commitSymbol(" ") }
+        val space = makeKey(
+            weight = 3f,
+            label = if (banglish) "বাংলা" else "English",
+            sp = 13f,
+            rowHeightDp = BOTTOM_ROW_DP
+        ) {
+            commitCell(returnAfterSymbol = true) { commitSpace() }
         }
         val dot = makeKey(weight = 1f, wide = true, label = ".", sp = 22f, rowHeightDp = BOTTOM_ROW_DP) {
-            commitCell(returnAfterSymbol = true) { commitSymbol(".") }
+            commitCell(returnAfterSymbol = true) { convertWordIfBanglish(); commitSymbol(".") }
         }
         val enterKey = makeKey(weight = 1.5f, wide = true, accent = true, iconRes = R.drawable.ic_enter, rowHeightDp = BOTTOM_ROW_DP) {
             pressEnter()
@@ -1032,6 +1061,39 @@ class KeyboardService : InputMethodService() {
         }
     }
 
+    /**
+     * Banglish: convert the Roman word just typed into Bangla in the field.
+     *
+     * Called when you type a space, press enter, or pick a symbol — the same
+     * moment a phonetic keyboard finalises a word. If the Roman text is not
+     * there any more (the app replaced it, the field is read-only, …) nothing
+     * is touched: we never delete characters we cannot see.
+     */
+    private fun convertWordIfBanglish() {
+        if (!banglish || typedWord.isEmpty()) return
+        val ic = currentInputConnection ?: return
+        val roman = typedWord.toString()
+        val bangla = BanglaTransliterator.translate(roman) ?: return
+        if (bangla == roman) return // letters/digits/y/x pass through unchanged
+
+        // Only rewrite if the field still ends with exactly what we typed.
+        val before = ic.getTextBeforeCursor(roman.length + 1, 0)?.toString().orEmpty()
+        if (!before.endsWith(roman)) {
+            Log.d(TAG, "banglish: field no longer ends with '$roman' — skipping convert")
+            return
+        }
+        ic.deleteSurroundingText(roman.length, 0)
+        ic.commitText(bangla, 1)
+        typedWord.setLength(0)
+        Log.d(TAG, "banglish: $roman -> $bangla")
+    }
+
+    /** The spacebar: finalise a Banglish word, then insert the space. */
+    private fun commitSpace() {
+        convertWordIfBanglish()
+        commitSymbol(" ")
+    }
+
     /** A symbol, number, space or dot — committed exactly as shown. */
     private fun commitSymbol(text: String) {
         currentInputConnection?.commitText(text, 1)
@@ -1092,6 +1154,8 @@ class KeyboardService : InputMethodService() {
 
     private fun pressEnter() {
         val ic = currentInputConnection ?: return
+        // Banglish: a sentence you send with enter should be Bangla as well.
+        convertWordIfBanglish()
         closeSymbolsAfterTap()
         if (!sendDefaultEditorAction(true)) {
             ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER))
@@ -1186,6 +1250,11 @@ class KeyboardService : InputMethodService() {
                     "flutter.$kPrefTheme",
                     prefs.getString(kPrefTheme, "system") ?: "system"
                 ) ?: "system"
+            val lang = prefs.getString(
+                "flutter.$kPrefLanguage",
+                prefs.getString(kPrefLanguage, "english") ?: "english"
+            ) ?: "english"
+            banglish = lang.equals("banglish", ignoreCase = true)
             Log.d(TAG, "prefs: haptics=$hapticsEnabled sound=$soundEnabled theme=$themeMode")
         } catch (t: Throwable) {
             Log.e(TAG, "loadPrefs failed", t)
@@ -1214,6 +1283,7 @@ class KeyboardService : InputMethodService() {
         const val kPrefHaptics = "haptics"
         const val kPrefSound = "sound"
         const val kPrefTheme = "theme"
+        const val kPrefLanguage = "language"
         const val kPrefGeminiKey = "gemini_api_key"
         const val kPrefModels = "gemini_models"
 
