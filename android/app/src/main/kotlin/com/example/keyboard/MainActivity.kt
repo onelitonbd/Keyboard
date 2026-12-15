@@ -19,8 +19,9 @@ import io.flutter.plugin.common.MethodChannel
  * Exposes a small MethodChannel so the Flutter side can:
  *  - open the system "Input method" settings page,
  *  - query whether this app's IME is currently enabled,
- *  - grant/query the microphone permission (for voice dictation), and
- *  - test a Gemini API key + model (BYOK voice input).
+ *  - grant/query the microphone permission (for voice dictation),
+ *  - test one AI (any provider: key + model, BYOK voice input), and
+ *  - open the keyboard's own native AI screen.
  */
 class MainActivity : FlutterActivity() {
 
@@ -66,18 +67,24 @@ class MainActivity : FlutterActivity() {
                             result.success(false)
                         }
                     }
-                    "testGemini" -> {
+                    "testGemini", "testAiBackend" -> {
                         val key = call.argument<String>("key").orEmpty()
                         val model = call.argument<String>("model").orEmpty()
                         if (key.isBlank() || model.isBlank()) {
                             result.success("Enter an API key and a model first.")
                         } else {
+                            val backend = AiBackend(
+                                id = "test",
+                                label = call.argument<String>("name").orEmpty(),
+                                kind = AiKind.fromName(call.argument<String>("kind")),
+                                model = model,
+                                apiKey = key,
+                                baseUrl = call.argument<String>("baseUrl").orEmpty()
+                            )
                             Thread {
                                 val out = try {
-                                    GeminiApi.generateText(
-                                        key, model, "Reply with exactly: ok"
-                                    )
-                                    "Connected to $model ✓"
+                                    val reply = AiClient.ping(backend).replace('\n', ' ')
+                                    "Connected to ${backend.model} ✓ — replied '${reply.take(24)}'"
                                 } catch (t: Throwable) {
                                     "Failed: ${t.message ?: "unknown error"}"
                                 }
@@ -85,6 +92,17 @@ class MainActivity : FlutterActivity() {
                                     result.success(out)
                                 }
                             }.start()
+                        }
+                    }
+                    "openAiSettings" -> {
+                        try {
+                            startActivity(
+                                Intent(this, AiSettingsActivity::class.java)
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            )
+                            result.success(true)
+                        } catch (e: Exception) {
+                            result.error("AI_SETTINGS_UNAVAILABLE", e.message, null)
                         }
                     }
                     else -> result.notImplemented()

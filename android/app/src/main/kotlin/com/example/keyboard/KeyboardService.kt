@@ -5,12 +5,15 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.icu.text.BreakIterator
 import android.inputmethodservice.InputMethodService
 import android.media.AudioManager
 import android.media.MediaRecorder
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.text.InputType
+import android.text.TextUtils
 import android.util.Base64
 import android.util.Log
 import android.view.Gravity
@@ -20,10 +23,13 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputMethodManager
+import android.view.inputmethod.InputMethodSubtype
 import android.widget.LinearLayout
 import android.widget.Space
 import android.widget.TextView
+import android.widget.Toast
 import com.example.keyboard.KeyboardLayout.EDGE_KEY_WEIGHT
 import com.example.keyboard.KeyboardLayout.LETTER_ROW1
 import com.example.keyboard.KeyboardLayout.LETTER_ROW2
@@ -36,17 +42,18 @@ import com.example.keyboard.KeyboardLayout.letterLabel
 import com.example.keyboard.KeyboardLayout.nextShiftTap
 import com.example.keyboard.KeyboardLayout.secondRowInset
 import com.example.keyboard.KeyboardLayout.shiftLongPress
-import org.json.JSONArray
 import java.io.File
+import java.util.Locale
+import java.util.concurrent.Executors
 
 /**
  * OneLiton Keyboard — the system IME, Gboard-2026 style.
  *
  * Layout:
- *  - top toolbar: gear (Gemini key settings) · mic · live status · send
+ *  - one top row: tools, offline suggestions, or active voice controls
  *  - letters: QWERTY with number superscripts (q¹ w² … p⁰)
  *  - symbols: two pages (1234 page included) + "=<\" alternate set
- *  - bottom row: ?123 · emoji · globe · "English" space · . · return icon
+ *  - bottom row: ?123 · emoji · language switch · space · . · return icon
  *  - breathing strip below the keys (space for the system IME switcher)
  */
 class KeyboardService : InputMethodService() {
@@ -62,16 +69,45 @@ class KeyboardService : InputMethodService() {
     private val letterKeyViews = mutableListOf<KeyView>()
     private var shiftKeyView: KeyView? = null
     private var page = Page.LETTERS
-    private var passwordField = false
+    private var editorPolicy = EditorPolicy.fromInputType(InputType.TYPE_CLASS_TEXT)
+    private var keyboardLanguage = KeyboardLanguage.ENGLISH
+    private val effectiveLanguage: KeyboardLanguage
+        get() = if (editorPolicy.phonetic && phoneticEngine != null) keyboardLanguage else KeyboardLanguage.ENGLISH
 
-    // Voice dictation state (Gemini BYOK)
+    // Only the current word lives in memory; it is never logged or learned.
+    private var phoneticEngine: PhoneticEngine? = null
+    private val composition = ComposingSession { phoneticEngine?.convert(it) ?: it }
+    private val suggestionExecutor = Executors.newSingleThreadExecutor()
+    private var suggestionEngine: SuggestionEngine? = null
+    @Volatile private var suggestionRevision = 0L
+    @Volatile private var editorSessionId = 0L
+    @Volatile private var destroyed = false
+    private var typingMode = false
+    private var completions = emptyList<String>()
+    private var toolbarView: LinearLayout? = null
+    private var renderedToolbarMode: ToolbarMode? = null
+    private var renderedVoiceState: VoiceState? = null
+    private val suggestionViews = mutableListOf<TextView>()
+    private var selectionStart = -1
+    private var selectionEnd = -1
+    private var composingStart = -1
+    private var composingEnd = -1
+
+    // Voice dictation state (BYOK, with an automatic failover chain)
     private var voiceState = VoiceState.IDLE
     private var recorder: MediaRecorder? = null
     private var recordingFile: File? = null
+    private var recordingMimeType = "audio/ogg"
     private var recordingStartedMs = 0L
+    @Volatile private var voiceRequestId = 0L
     private var voiceStatusView: TextView? = null
     private var voiceError: String? = null
-    private var hasGeminiKey = false
+    /** Which AIs are configured, who is last-known-good, and their health. */
+    @Volatile private var aiSettings: AiSettings = AiSettings.EMPTY
+    /** How many of them could answer right now (cooldowns applied). */
+    @Volatile private var aiReadyCount = 0
+    private var voiceAttemptNote: String? = null
+    private var voiceAttemptFallback = false
 
     private var hapticsEnabled = true
     private var soundEnabled = false
@@ -79,7 +115,7 @@ class KeyboardService : InputMethodService() {
 
     private val backspaceRepeat = object : Runnable {
         override fun run() {
-            currentInputConnection?.deleteSurroundingText(1, 0)
+            deleteBackward()
             handler.postDelayed(this, BACKSPACE_REPEAT_MS)
         }
     }
@@ -110,11 +146,18 @@ class KeyboardService : InputMethodService() {
             previous?.uncaughtException(thread, throwable)
         }
         loadPrefs()
+        loadPhoneticEngine()
+        loadSuggestionsInBackground()
     }
 
     override fun onDestroy() {
+        destroyed = true
+        editorSessionId++
+        suggestionRevision++
         stopBackspaceRepeat()
         cancelVoice()
+        composition.finish(currentInputConnection?.let(::composingEditor))
+        suggestionExecutor.shutdownNow()
         super.onDestroy()
     }
 
@@ -125,7 +168,11 @@ class KeyboardService : InputMethodService() {
             container = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 setBackgroundColor(palette().background)
-                setPadding(dp(6), dp(6), dp(6), dp(6))
+                // 4dp + the 3dp key margins = the 7dp inset of the Aero mock;
+                // shadows are allowed to bleed into that band.
+                clipChildren = false
+                clipToPadding = false
+                setPadding(dp(4), dp(4), dp(4), dp(4))
             }
             rebuild()
             return container!!
@@ -145,23 +192,25 @@ class KeyboardService : InputMethodService() {
     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
         super.onStartInputView(info, restarting)
         Log.d(TAG, "onStartInputView inputType=${info?.inputType} restarting=$restarting")
+        editorSessionId++
+        cancelVoice()
         loadPrefs()
-        val type = info?.inputType ?: 0
-        // SDK 35+ moved the input-type constants into android.text.InputType
-        // and re-laid-out their bits (TYPE_MASK_CLASS = 0x0f,
-        // TYPE_MASK_VARIATION = 0x0ff0) — never hardcode the old values.
-        val inputClass = type and InputType.TYPE_MASK_CLASS
-        val numeric = inputClass == InputType.TYPE_CLASS_NUMBER ||
-            inputClass == InputType.TYPE_CLASS_DATETIME
-        passwordField =
-            (type and InputType.TYPE_MASK_VARIATION) ==
-                InputType.TYPE_TEXT_VARIATION_PASSWORD
+        editorPolicy = EditorPolicy.fromInputType(info?.inputType ?: 0)
+        // A restart in the same editor does not necessarily call onFinishInput.
+        composition.startEditor(currentInputConnection?.let(::composingEditor))
+        typingMode = false
+        suggestionRevision++
+        completions = emptyList()
+        selectionStart = info?.initialSelStart ?: -1
+        selectionEnd = info?.initialSelEnd ?: -1
+        composingStart = -1
+        composingEnd = -1
         shiftMode = ShiftMode.OFF
         symbolAlt = false
-        page = if (numeric) Page.SYMBOLS_1 else Page.LETTERS
+        page = if (editorPolicy.numeric) Page.SYMBOLS_1 else Page.LETTERS
         try {
-            // refresh key/model so the toolbar status is accurate
-            loadGeminiConfig()
+            // refresh the AI chain so the toolbar status is accurate
+            loadAiConfig()
             rebuild()
         } catch (t: Throwable) {
             Log.e(TAG, "rebuild failed", t)
@@ -175,11 +224,25 @@ class KeyboardService : InputMethodService() {
     // `final` on SDK 36. Gboard handles it by reserving a bottom bar for it;
     // we do the same with the BREATH_BAR strip below the keys.
 
-    override fun onFinishInput() {
-        super.onFinishInput()
+    override fun onFinishInputView(finishingInput: Boolean) {
+        // Finish the visible word before the editor connection goes away.
+        composition.finish(currentInputConnection?.let(::composingEditor))
+        editorSessionId++
+        suggestionRevision++
+        typingMode = false
+        completions = emptyList()
         stopBackspaceRepeat()
-        // the field went away — a half-recorded dictation is useless
         cancelVoice()
+        super.onFinishInputView(finishingInput)
+    }
+
+    override fun onFinishInput() {
+        editorSessionId++
+        suggestionRevision++
+        composition.finish(currentInputConnection?.let(::composingEditor))
+        stopBackspaceRepeat()
+        cancelVoice()
+        super.onFinishInput()
     }
 
     // SDK 35+ stubs mark the parameter @NonNull, so the override must be
@@ -187,6 +250,56 @@ class KeyboardService : InputMethodService() {
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         rebuild()
+    }
+
+    override fun onUpdateSelection(
+        oldSelStart: Int, oldSelEnd: Int, newSelStart: Int, newSelEnd: Int,
+        candidatesStart: Int, candidatesEnd: Int
+    ) {
+        super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd)
+        selectionStart = newSelStart
+        selectionEnd = newSelEnd
+        composingStart = candidatesStart
+        composingEnd = candidatesEnd
+        if (composition.active && !hasVerifiedComposingRange()) {
+            val connection = currentInputConnection
+            val before = connection?.let { readBeforeCursor(it, composition.displayed.length) }
+            // Callbacks can arrive late while fast typing. A reported cursor
+            // outside a composing span, a selection, or different current text
+            // is unsafe; an older end offset alone is not enough to discard it.
+            val outsideReportedSpan = candidatesStart >= 0 && candidatesEnd >= 0 && newSelEnd != candidatesEnd
+            if (newSelStart != newSelEnd || outsideReportedSpan ||
+                KeyboardUiState.compositionDisplaced(composition.displayed, null, before)
+            ) {
+                composition.finish(connection?.let(::composingEditor))
+                suggestionRevision++
+                completions = emptyList()
+            }
+        }
+        refreshToolbar()
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onCurrentInputMethodSubtypeChanged(newSubtype: InputMethodSubtype) {
+        super.onCurrentInputMethodSubtypeChanged(newSubtype)
+        val requestedLanguage = KeyboardLanguage.fromCode(newSubtype.locale)
+        val nextLanguage = if (requestedLanguage == KeyboardLanguage.BANGLA && phoneticEngine == null) {
+            Toast.makeText(this, "Bangla typing is temporarily unavailable.", Toast.LENGTH_SHORT).show()
+            KeyboardLanguage.ENGLISH
+        } else requestedLanguage
+        if (nextLanguage != keyboardLanguage) {
+            // Android can change subtypes independently of our globe key.
+            if (voiceState != VoiceState.IDLE) {
+                cancelVoice()
+                Toast.makeText(this, "Voice input cancelled after language change.", Toast.LENGTH_SHORT).show()
+            }
+            finishComposition()
+            keyboardLanguage = nextLanguage
+            saveLanguage()
+            shiftMode = ShiftMode.OFF
+            typingMode = false
+            rebuild()
+        }
     }
 
     // endregion
@@ -199,6 +312,12 @@ class KeyboardService : InputMethodService() {
         shiftKeyView = null
         root.setBackgroundColor(palette().background)
         root.removeAllViews()
+        // 1px light line where the keyboard meets the app: the frosted-glass
+        // edge cue that makes the panel read as a raised surface, not a strip.
+        root.addView(View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1))
+            setBackgroundColor(palette().topEdge)
+        })
         root.addView(toolbarRow())
         when (page) {
             Page.LETTERS -> {
@@ -231,70 +350,122 @@ class KeyboardService : InputMethodService() {
         })
     }
 
-    /**
-     * Toolbar: mic · live recording status · send.
-     * The mic starts (and cancels) a dictation; send stops the recording and
-     * transcribes it with the user's own Gemini API key (BYOK — configured
-     * in the app).
-     */
-    private fun toolbarRow(): LinearLayout {
-        val row = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(TOOLBAR_ROW_DP)
-            ).apply { bottomMargin = dp(ROW_GAP_DP) }
-        }
-        row.addView(
-            makeKey(
-                weight = 1.8f,
-                rowHeightDp = TOOLBAR_ROW_DP,
-                flat = true,
-                iconDp = 20,
-                iconRes = R.drawable.ic_gear,
-                onClick = { openGeminiSettings() }
-            )
+    /** One fixed-height row: tools, word suggestions, or ongoing voice input. */
+    private fun toolbarRow(): LinearLayout = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        layoutParams = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, dp(TOOLBAR_ROW_DP)
+        ).apply { bottomMargin = dp(ROW_GAP_DP) }
+        toolbarView = this
+        renderedToolbarMode = null
+        refreshToolbar()
+    }
+
+    private fun refreshToolbar() {
+        val row = toolbarView ?: return
+        val mode = KeyboardUiState.toolbar(
+            voiceActive = voiceState != VoiceState.IDLE,
+            typing = typingMode,
+            suggestionsAllowed = editorPolicy.suggestions
         )
-        val micKey = makeKey(
-            weight = 1.8f,
-            rowHeightDp = TOOLBAR_ROW_DP,
-            flat = true,
-            active = voiceState == VoiceState.RECORDING,
-            iconRes = R.drawable.ic_mic,
-            onClick = { onMicPressed() }
-        )
-        // Hold the mic any time = open the Gemini key/model screen too.
-        micKey.setOnLongClickListener {
-            if (voiceState == VoiceState.RECORDING) cancelVoice()
-            openGeminiSettings()
-            true
+        if (mode != renderedToolbarMode || (mode == ToolbarMode.VOICE && voiceState != renderedVoiceState)) {
+            row.removeAllViews()
+            voiceStatusView = null
+            suggestionViews.clear()
+            when (mode) {
+                ToolbarMode.TOOLS -> buildToolsRow(row)
+                ToolbarMode.SUGGESTIONS -> buildSuggestionRow(row)
+                ToolbarMode.VOICE -> buildVoiceRow(row)
+            }
+            renderedToolbarMode = mode
+            renderedVoiceState = voiceState
         }
-        row.addView(micKey)
+        if (mode == ToolbarMode.SUGGESTIONS) updateSuggestionViews() else updateVoiceStatus()
+    }
+
+    private fun buildToolsRow(row: LinearLayout) {
+        row.addView(makeKey(
+            weight = 1.8f, rowHeightDp = TOOLBAR_ROW_DP, flat = true, iconDp = 20,
+            iconRes = R.drawable.ic_gear, onClick = { openAiSettings() }
+        ).apply { contentDescription = "AI settings" })
+        if (editorPolicy.voice) {
+            val mic = makeKey(
+                weight = 1.8f, rowHeightDp = TOOLBAR_ROW_DP, flat = true,
+                iconRes = R.drawable.ic_mic, onClick = { onMicPressed() }
+            ).apply { contentDescription = "Start voice input" }
+            mic.setOnLongClickListener { openAiSettings(); true }
+            row.addView(mic)
+        }
+        addVoiceStatus(row)
+    }
+
+    private fun buildVoiceRow(row: LinearLayout) {
+        val cancel = makeKey(
+            weight = 1.8f, rowHeightDp = TOOLBAR_ROW_DP, flat = true,
+            label = "×", sp = 24f, onClick = { cancelVoice() }
+        ).apply { contentDescription = "Cancel voice input" }
+        row.addView(cancel)
+        addVoiceStatus(row)
+        if (voiceState == VoiceState.RECORDING) {
+            row.addView(makeKey(
+                weight = 1.8f, rowHeightDp = TOOLBAR_ROW_DP, flat = true,
+                active = true, iconRes = R.drawable.ic_send, onClick = { onSendPressed() }
+            ).apply { contentDescription = "Send recording for transcription" })
+        }
+    }
+
+    private fun addVoiceStatus(row: LinearLayout) {
         val status = TextView(this).apply {
             gravity = Gravity.CENTER
             textSize = 13f
             maxLines = 1
-        }
-        status.layoutParams = LinearLayout.LayoutParams(
-            0, ViewGroup.LayoutParams.MATCH_PARENT, 8f
-        ).apply {
-            leftMargin = dp(KEY_MARGIN_DP)
-            rightMargin = dp(KEY_MARGIN_DP)
+            ellipsize = TextUtils.TruncateAt.END
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 8f)
         }
         voiceStatusView = status
         row.addView(status)
-        row.addView(
-            makeKey(
-                weight = 1.8f,
-                rowHeightDp = TOOLBAR_ROW_DP,
-                flat = true,
-                active = voiceState == VoiceState.RECORDING,
-                iconRes = R.drawable.ic_send,
-                onClick = { onSendPressed() }
-            )
-        )
-        updateVoiceStatus()
-        return row
     }
+
+    private fun buildSuggestionRow(row: LinearLayout) {
+        row.addView(makeKey(
+            weight = 0.5f, rowHeightDp = TOOLBAR_ROW_DP, flat = true,
+            label = "⋯", sp = 23f, onClick = { typingMode = false; refreshToolbar() }
+        ).apply { contentDescription = "Show keyboard tools" })
+        repeat(3) { index ->
+            val candidate = TextView(this).apply {
+                gravity = Gravity.CENTER
+                textSize = 16f
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                setPadding(dp(4), 0, dp(4), 0)
+                setTextColor(palette().keyText)
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
+                setOnClickListener { onKeyFeedback(this); chooseSuggestion(index) }
+            }
+            suggestionViews.add(candidate)
+            row.addView(candidate)
+        }
+    }
+
+    private fun updateSuggestionViews() {
+        if (suggestionViews.size != 3) return
+        val current = composition.displayed.takeIf { composition.active }
+        val slots = KeyboardUiState.suggestionSlots(current, completions)
+        val canChoose = current != null && hasVerifiedComposingRange()
+        for (i in suggestionViews.indices) {
+            val word = slots[i]
+            val view = suggestionViews[i]
+            val placeholder = if (effectiveLanguage == KeyboardLanguage.BANGLA) "টাইপ করুন" else "Type for suggestions"
+            view.text = word ?: if (i == 1 && current == null) placeholder else ""
+            view.isEnabled = word != null && canChoose
+            view.alpha = if (word != null && !canChoose) 0.65f else 1f
+            view.contentDescription = if (word != null) "Choose $word" else null
+        }
+    }
+
+    private fun hasVerifiedComposingRange(): Boolean = KeyboardUiState.hasVerifiedComposingRange(
+        composition.displayed.takeIf { composition.active }, selectionStart, selectionEnd, composingStart, composingEnd
+    )
 
     private fun letterRow1(): LinearLayout =
         rowOf(*LETTER_ROW1.indices.map { i -> letterKey(LETTER_ROW1[i].toString(), NUMBERS[i].toString()) }.toTypedArray())
@@ -324,7 +495,7 @@ class KeyboardService : InputMethodService() {
             rebuild()
         }
         val rest = if (symbolAlt) symbols("~ ^ [ { | } ]") else symbols("* \" ' : ; ! ?")
-        return rowOf(altKey, *rest)
+        return rowOf(altKey, *rest, backspaceKey())
     }
 
     private fun symbols2Row1(): LinearLayout =
@@ -339,11 +510,12 @@ class KeyboardService : InputMethodService() {
             rebuild()
         }
         val rest = if (symbolAlt) symbols("± ≈ ≠ ∞ µ ∆ Ω") else symbols("€ £ ¥ ¢ § ¶ °")
-        return rowOf(altKey, *rest)
+        return rowOf(altKey, *rest, backspaceKey())
     }
 
     private fun bottomRowLetters(): LinearLayout {
         val mode = makeKey(weight = 1.3f, wide = true, label = "?123", sp = 13f, bold = true, rowHeightDp = BOTTOM_ROW_DP) {
+            finishComposition()
             page = Page.SYMBOLS_1
             symbolAlt = false
             rebuild()
@@ -352,15 +524,23 @@ class KeyboardService : InputMethodService() {
             Log.d(TAG, "emoji page: not implemented yet")
         }
         val globe = makeKey(weight = 1f, wide = true, iconRes = R.drawable.ic_globe, rowHeightDp = BOTTOM_ROW_DP) {
-            (getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager)
-                .showInputMethodPicker()
+            switchLanguage()
+        }.apply { contentDescription = "Switch English and Bangla; hold for keyboard picker" }
+        globe.setOnLongClickListener {
+            (getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager).showInputMethodPicker()
+            true
         }
-        val space = makeKey(weight = 3f, label = "English", sp = 13f, rowHeightDp = BOTTOM_ROW_DP) {
+        val space = makeKey(
+            weight = 3f, label = effectiveLanguage.label, sp = 13f, pill = true,
+            rowHeightDp = BOTTOM_ROW_DP
+        ) {
             commitRaw(" ")
+        }.apply { contentDescription = "Space, ${effectiveLanguage.label}" }
+        val punctuation = if (effectiveLanguage == KeyboardLanguage.BANGLA) "।" else "."
+        val dot = makeKey(weight = 1f, wide = true, label = punctuation, sp = 22f, rowHeightDp = BOTTOM_ROW_DP) {
+            commitRaw(punctuation)
         }
-        val dot = makeKey(weight = 1f, wide = true, label = ".", sp = 22f, rowHeightDp = BOTTOM_ROW_DP) {
-            commitRaw(".")
-        }
+        if (punctuation != ".") dot.setOnLongClickListener { commitRaw("."); true }
         enterKey = makeKey(weight = 1.5f, wide = true, accent = true, iconRes = R.drawable.ic_enter, rowHeightDp = BOTTOM_ROW_DP) {
             pressEnter()
         }
@@ -382,9 +562,12 @@ class KeyboardService : InputMethodService() {
             symbolAlt = false
             rebuild()
         }
-        val space = makeKey(weight = 3f, label = "English", sp = 13f, rowHeightDp = BOTTOM_ROW_DP) {
+        val space = makeKey(
+            weight = 3f, label = effectiveLanguage.label, sp = 13f, pill = true,
+            rowHeightDp = BOTTOM_ROW_DP
+        ) {
             commitRaw(" ")
-        }
+        }.apply { contentDescription = "Space, ${effectiveLanguage.label}" }
         val dot = makeKey(weight = 1f, wide = true, label = ".", sp = 22f, rowHeightDp = BOTTOM_ROW_DP) {
             commitRaw(".")
             returnToLettersIfNeeded()
@@ -399,8 +582,9 @@ class KeyboardService : InputMethodService() {
     private fun letterKey(c: String, superDigit: String?): KeyView {
         // The visible label must follow shift just like the committed character.
         val label = letterLabel(c, isShifted)
-        val key = makeKey(weight = 1f, label = label, sp = 21f, superScript = superDigit) { commitChar(c) }
+        val key = makeKey(weight = 1f, label = label, sp = 22f, superScript = superDigit) { commitChar(c) }
         key.tag = c
+        key.contentDescription = letterDescription(label, superDigit)
         letterKeyViews += key
         if (superDigit != null) {
             // Gboard-style: tap = letter, long-press = the superscript number
@@ -412,8 +596,10 @@ class KeyboardService : InputMethodService() {
         return key
     }
 
+    private fun letterDescription(label: String, digit: String?): String =
+        if (digit == null) label else "$label; hold for $digit"
+
     private fun shiftKey(): KeyView {
-        val p = palette()
         val key = makeKey(
             weight = EDGE_KEY_WEIGHT,
             wide = true,
@@ -437,8 +623,8 @@ class KeyboardService : InputMethodService() {
 
     private fun backspaceKey(): KeyView {
         val key = makeKey(weight = EDGE_KEY_WEIGHT, wide = true, iconRes = R.drawable.ic_backspace) {
-            currentInputConnection?.deleteSurroundingText(1, 0)
-        }
+            deleteBackward()
+        }.apply { contentDescription = "Backspace" }
         key.setOnLongClickListener {
             startBackspaceRepeat()
             true
@@ -457,13 +643,20 @@ class KeyboardService : InputMethodService() {
     private fun symbols(s: String): Array<KeyView> =
         s.split(" ").map { symbolKey(it) }.toTypedArray()
 
-    private fun symbolKey(c: String): KeyView =
-        makeKey(weight = 1f, label = c, sp = 18f) {
+    private fun symbolKey(c: String): KeyView {
+        val key = makeKey(weight = 1f, label = c, sp = 18f) {
             commitRaw(c)
-            // Selecting any number/symbol from a symbol page should immediately
-            // return to the letter page instead of leaving the user there.
             returnToLettersIfNeeded()
         }
+        // In Bangla text, hold a digit for its Bengali form. Numeric/PIN fields
+        // stay ASCII because the target editor may reject Bengali numerals.
+        if (effectiveLanguage == KeyboardLanguage.BANGLA && c.length == 1 && c[0] in '0'..'9') {
+            val digit = "০১২৩৪৫৬৭৮৯"[c[0] - '0'].toString()
+            key.setOnLongClickListener { commitRaw(digit); returnToLettersIfNeeded(); true }
+            key.contentDescription = "$c; hold for $digit"
+        }
+        return key
+    }
 
     private fun makeKey(
         weight: Float,
@@ -478,10 +671,19 @@ class KeyboardService : InputMethodService() {
         superScript: String? = null,
         iconRes: Int = 0,
         iconDp: Int = 22,
+        pill: Boolean = false,
         onClick: (() -> Unit)? = null
     ): KeyView {
         val p = palette()
         val highlighted = active || accent
+        // Letters are the softest, function keys a touch rounder, and the
+        // spacebar is a full pill — that shape contrast is what lets the eye
+        // find the big keys without any outlines or labels.
+        val radius = when {
+            pill -> rowHeightDp / 2f
+            wide || flat -> KEY_CORNER_RADIUS_FN_DP
+            else -> KEY_CORNER_RADIUS_DP
+        }
         val key = KeyView(this).apply {
             keyColors = when {
                 highlighted -> p.accent to p.accentPressed
@@ -489,19 +691,29 @@ class KeyboardService : InputMethodService() {
                 wide -> p.wideKey to p.wideKeyPressed
                 else -> p.key to p.keyPressed
             }
+            // Borderless by design: only a palette that sets a border colour
+            // gets a stroke (see KeyView), so highlighted keys use the fill.
             borderColor = when {
-                highlighted -> p.accentPressed
-                flat -> 0x00000000
+                highlighted || flat -> 0x00000000
                 wide -> p.wideKeyBorder
                 else -> p.keyBorder
             }
             activeBorderColor = borderColor
             this.active = highlighted
-            cornerRadiusDp = KEY_CORNER_RADIUS_DP
-            layoutParams = LinearLayout.LayoutParams(0, dp(rowHeightDp), weight).apply {
-                // Equal horizontal/vertical gutters keep the grid rectangular.
+            cornerRadiusDp = radius
+            // No border means the depth has to come from somewhere: a small
+            // real shadow does it, and the toolbar's flat keys opt out.
+            keyElevation = if (flat) 0f else KEY_ELEVATION_DP * resources.displayMetrics.density
+            // The key stays 1dp inside the row on both sides so its shadow has
+            // room without stealing the next row's touch area.
+            val keyHeight = rowHeightDp - if (flat) 0 else KEY_SHADOW_GAP_DP
+            layoutParams = LinearLayout.LayoutParams(0, dp(keyHeight), weight).apply {
                 leftMargin = dp(KEY_MARGIN_DP)
                 rightMargin = dp(KEY_MARGIN_DP)
+                if (!flat) {
+                    topMargin = dp(KEY_SHADOW_GAP_DP / 2)
+                    bottomMargin = dp(KEY_SHADOW_GAP_DP / 2)
+                }
             }
         }
         key.setContent(
@@ -528,6 +740,10 @@ class KeyboardService : InputMethodService() {
     ): LinearLayout {
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
+            // Keys are shorter than the row (shadow gap) and their elevation
+            // shadow spills a little: let it, or the shadow reads as a cut.
+            clipChildren = false
+            clipToPadding = false
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(heightDp)
             ).apply {
@@ -545,7 +761,7 @@ class KeyboardService : InputMethodService() {
 
     // endregion
 
-    // region Voice dictation (Gemini BYOK)
+    // region Voice dictation (BYOK + automatic multi-AI failover)
 
     private fun onMicPressed() {
         when (voiceState) {
@@ -563,44 +779,69 @@ class KeyboardService : InputMethodService() {
     }
 
     private fun startRecording() {
-        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) !=
-            PackageManager.PERMISSION_GRANTED
-        ) {
+        if (!editorPolicy.voice) return
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             showVoiceStatus("Allow the microphone in the OneLiton app settings")
             return
         }
-        val (apiKey, modelId) = loadGeminiConfig()
-        if (apiKey.isBlank()) {
-            // Fastest path: open the key screen right away.
-            openGeminiSettings()
-            showVoiceStatus("No Gemini key — add it in the screen that just opened")
+        val settings = loadAiConfig()
+        val chain = AiFailover.plan(settings, System.currentTimeMillis(), needAudio = true)
+        if (chain.isEmpty()) {
+            openAiSettings()
+            showVoiceStatus("No AI key — add one in the screen that just opened")
             return
         }
+        finishComposition()
+        val useOgg = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+        val file = File(cacheDir, "dictation_${System.currentTimeMillis()}.${if (useOgg) "ogg" else "m4a"}")
+        var newRecorder: MediaRecorder? = null
         try {
-            val file = File(cacheDir, "dictation_${System.currentTimeMillis()}.ogg")
             @Suppress("DEPRECATION")
-            val rec = MediaRecorder(this)
+            val rec = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) MediaRecorder(this) else MediaRecorder()
+            newRecorder = rec
             rec.apply {
                 setAudioSource(MediaRecorder.AudioSource.MIC)
-                setOutputFormat(MediaRecorder.OutputFormat.OGG)
-                setAudioEncoder(MediaRecorder.AudioEncoder.OPUS)
-                setAudioSamplingRate(48000)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    setOutputFormat(MediaRecorder.OutputFormat.OGG)
+                    setAudioEncoder(MediaRecorder.AudioEncoder.OPUS)
+                    setAudioSamplingRate(48000)
+                    setAudioEncodingBitRate(32000)
+                } else {
+                    setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+                    setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+                    setAudioSamplingRate(44100)
+                    setAudioEncodingBitRate(64000)
+                }
                 setAudioChannels(1)
-                setAudioEncodingBitRate(32000)
                 setOutputFile(file.absolutePath)
                 prepare()
                 start()
             }
             recorder = rec
             recordingFile = file
+            recordingMimeType = if (useOgg) "audio/ogg" else "audio/mp4"
             recordingStartedMs = System.currentTimeMillis()
+            voiceRequestId++
             voiceState = VoiceState.RECORDING
             voiceError = null
-            rebuild()
+            voiceAttemptNote = null
+            voiceAttemptFallback = false
+            refreshToolbar()
             handler.post(voiceTimer)
-            Log.d(TAG, "voice: recording started (model $modelId)")
+            Log.d(
+                TAG,
+                "voice: recording started, chain = " +
+                    chain.joinToString(" → ") { it.displayName }
+            )
         } catch (t: Throwable) {
+            try { newRecorder?.release() } catch (_: Throwable) { }
+            recorder = null
+            recordingFile = null
+            voiceState = VoiceState.IDLE
+            handler.removeCallbacks(voiceTimer)
+            file.delete()
             Log.e(TAG, "voice: could not start recording", t)
+            refreshToolbar()
             showVoiceStatus("Could not start recording")
         }
     }
@@ -609,79 +850,185 @@ class KeyboardService : InputMethodService() {
         if (voiceState != VoiceState.RECORDING) return
         handler.removeCallbacks(voiceTimer)
         val file = recordingFile
-        try {
-            recorder?.stop()
-        } catch (t: Throwable) {
-            Log.e(TAG, "voice: recorder.stop failed", t)
-        }
-        try {
-            recorder?.release()
-        } catch (t: Throwable) {
-            // ignore
-        }
+        val mimeType = recordingMimeType
+        try { recorder?.stop() } catch (t: Throwable) { Log.e(TAG, "voice: recorder.stop failed", t) }
+        try { recorder?.release() } catch (_: Throwable) { }
         recorder = null
+        recordingFile = null // the worker owns and deletes the file from here
         voiceState = VoiceState.TRANSCRIBING
-        rebuild()
+        refreshToolbar()
 
         if (file == null || file.length() < 1024) {
             file?.delete()
             voiceState = VoiceState.IDLE
+            refreshToolbar()
             showVoiceStatus("Recording was too short")
             return
         }
 
-        val ic = currentInputConnection
-        val (apiKey, modelId) = loadGeminiConfig()
+        val stamp = AsyncStamp(editorSessionId, ++voiceRequestId)
+        val settings = loadAiConfig()
+        val chain = AiFailover.plan(settings, System.currentTimeMillis(), needAudio = true)
+        if (chain.isEmpty()) {
+            file.delete()
+            voiceState = VoiceState.IDLE
+            refreshToolbar()
+            showVoiceStatus("No usable AI — add a key and a model (tap the gear)")
+            return
+        }
+        val context = applicationContext
         Thread {
-            var text: String? = null
-            var error: String? = null
-            try {
-                val b64 = Base64.encodeToString(file.readBytes(), Base64.NO_WRAP)
-                text = GeminiApi.generateText(apiKey, modelId, TRANSCRIBE_PROMPT, b64, "audio/ogg")
+            // Bail out before reading anything if this request is already stale.
+            if (!stamp.isCurrent(editorSessionId, voiceRequestId, !destroyed, true)) {
+                file.delete()
+                return@Thread
+            }
+            // Encode once; every AI in the chain reuses the same payload.
+            val audio = try {
+                Base64.encodeToString(file.readBytes(), Base64.NO_WRAP)
             } catch (t: Throwable) {
-                Log.e(TAG, "voice: transcription failed", t)
-                error = t.message ?: "Transcription failed"
+                Log.e(TAG, "voice: could not read the recording", t)
+                null
             }
             file.delete()
-            handler.post {
-                voiceState = VoiceState.IDLE
-                if (text != null) {
-                    ic?.commitText(text, 1)
-                    Log.d(TAG, "voice: committed ${text.length} chars")
-                    updateVoiceStatus()
-                } else {
-                    showVoiceStatus("Error: $error")
+            if (audio == null) {
+                postVoiceResult(stamp, settings, "Could not read the recording")
+                return@Thread
+            }
+            val audioB64: String = audio
+            // Skip sending if cancellation has been observed before this check.
+            if (!stamp.isCurrent(editorSessionId, voiceRequestId, !destroyed, true)) return@Thread
+            val result = AiFailover.run(
+                planned = chain,
+                isCancelled = {
+                    !stamp.isCurrent(editorSessionId, voiceRequestId, !destroyed, true)
+                },
+                onAttempt = { backend, index ->
+                    announceAttempt(backend.displayName, index + 1, chain.size)
                 }
+            ) { backend ->
+                val startedAt = System.currentTimeMillis()
+                try {
+                    val text = AiClient.complete(backend, TRANSCRIBE_PROMPT, audioB64, mimeType)
+                    AiOutcome.Success(text, System.currentTimeMillis() - startedAt)
+                } catch (t: Throwable) {
+                    if (!stamp.isCurrent(editorSessionId, voiceRequestId, !destroyed, true)) {
+                        Log.d(TAG, "voice: ${backend.displayName} aborted (cancelled)")
+                        AiOutcome.Failure(AiErrorKind.CANCELLED, "cancelled", 0L)
+                    } else {
+                        val kind = if (t is AiCallException) t.kind else AiErrorKind.UNKNOWN
+                        Log.e(TAG, "voice: ${backend.displayName} failed ($kind)", t)
+                        AiOutcome.Failure(
+                            kind,
+                            t.message ?: "${backend.displayName} did not answer",
+                            System.currentTimeMillis() - startedAt
+                        )
+                    }
+                }
+            }
+            // Health is recorded even if the user walked off mid-chain, so the
+            // next message starts from the AI that actually works.
+            val updated = AiFailover.applyOutcome(settings, result, System.currentTimeMillis())
+            if (updated != settings) {
+                try {
+                    AiConfigStore.saveHealth(context, updated)
+                } catch (t: Throwable) {
+                    Log.e(TAG, "voice: could not save AI health", t)
+                }
+            }
+            aiSettings = updated
+            if (result.cancelled) {
+                handler.post {
+                    if (stamp.isCurrent(editorSessionId, voiceRequestId, !destroyed, true)) {
+                        voiceState = VoiceState.IDLE
+                        voiceAttemptNote = null
+                        refreshToolbar()
+                    }
+                }
+                return@Thread
+            }
+            when {
+                result.succeeded -> postVoiceResult(
+                    stamp,
+                    updated,
+                    AiFailover.fallbackNote(result) ?: "",
+                    commit = result.text
+                )
+                else -> postVoiceResult(
+                    stamp,
+                    updated,
+                    "Error: ${AiFailover.failureText(result)}"
+                )
             }
         }.start()
     }
 
-    private fun cancelVoice() {
-        handler.removeCallbacks(voiceTimer)
-        if (voiceState == VoiceState.RECORDING) {
-            try {
-                recorder?.stop()
-            } catch (t: Throwable) {
-                // ignore
+    /** Publishes the chain outcome on the main thread, editor-guarded. */
+    private fun postVoiceResult(
+        stamp: AsyncStamp,
+        settings: AiSettings,
+        message: String,
+        commit: String? = null
+    ) {
+        handler.post {
+            // A cancelled request or an old editor must never receive text.
+            if (!stamp.isCurrent(editorSessionId, voiceRequestId, !destroyed, editorPolicy.voice)) return@post
+            aiSettings = settings
+            aiReadyCount = AiFailover.ready(settings, System.currentTimeMillis(), true).size
+            voiceState = VoiceState.IDLE
+            voiceAttemptNote = null
+            voiceAttemptFallback = false
+            if (commit != null) {
+                finishComposition()
+                currentInputConnection?.commitText(commit, 1)
+                Log.d(TAG, "voice: committed ${commit.length} chars")
+                refreshToolbar()
+                if (message.isNotEmpty()) showVoiceStatus(message)
+            } else {
+                refreshToolbar()
+                showVoiceStatus(message)
             }
         }
-        try {
-            recorder?.release()
-        } catch (t: Throwable) {
-            // ignore
+    }
+
+    /** "Transcribing… AI 2/3 · GPT-4o" — the moment a fallback takes over. */
+    private fun announceAttempt(label: String, index: Int, total: Int) {
+        handler.post {
+            if (voiceState != VoiceState.TRANSCRIBING) return@post
+            voiceAttemptFallback = index > 1
+            voiceAttemptNote = if (total > 1) {
+                "Transcribing… AI $index/$total · $label"
+            } else {
+                "Transcribing… $label"
+            }
+            updateVoiceStatus()
         }
+    }
+
+    private fun cancelVoice() {
+        // A request already sent over the network may still finish, but its
+        // result is ignored after cancellation or an editor change.
+        voiceRequestId++
+        handler.removeCallbacks(voiceTimer)
+        if (voiceState == VoiceState.RECORDING) {
+            try { recorder?.stop() } catch (_: Throwable) { }
+        }
+        try { recorder?.release() } catch (_: Throwable) { }
         recorder = null
         recordingFile?.delete()
         recordingFile = null
+        voiceAttemptNote = null
+        voiceAttemptFallback = false
         if (voiceState != VoiceState.IDLE) {
             voiceState = VoiceState.IDLE
-            rebuild()
+            refreshToolbar()
         }
     }
 
     private fun showVoiceStatus(msg: String) {
         voiceError = msg
-        updateVoiceStatus()
+        if (voiceStatusView == null) Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+        else updateVoiceStatus()
         handler.postDelayed({
             if (voiceState == VoiceState.IDLE && voiceError == msg) {
                 voiceError = null
@@ -696,193 +1043,251 @@ class KeyboardService : InputMethodService() {
         var msg = "Tap the mic to dictate"
         var color = p.superColor
         when {
+            !editorPolicy.voice -> {
+                msg = "Private field — voice off"
+                color = p.superColor
+            }
             voiceState == VoiceState.RECORDING -> {
                 val elapsed = (System.currentTimeMillis() - recordingStartedMs) / 1000
                 msg = "●  ${fmtTime(elapsed)} / 3:00"
                 color = 0xFFE57373.toInt()
             }
             voiceState == VoiceState.TRANSCRIBING -> {
-                msg = "Transcribing…"
-                color = p.superColor
+                msg = voiceAttemptNote ?: "Transcribing…"
+                // Amber while a backup AI is answering instead of the first one.
+                color = if (voiceAttemptFallback) 0xFFFFB74D.toInt() else p.superColor
             }
             voiceError != null -> {
                 msg = voiceError!!
                 color = 0xFFE57373.toInt()
             }
-            !hasGeminiKey -> {
-                msg = "No key — tap the gear to add it"
+            aiReadyCount == 0 -> {
+                msg = "No key — tap the gear to add an AI"
                 color = 0xFFE57373.toInt()
             }
         }
-        if (voiceState == VoiceState.IDLE && hasGeminiKey && voiceError == null) {
-            msg = "Ready — key ✓"
+        if (editorPolicy.voice && voiceState == VoiceState.IDLE &&
+            aiReadyCount > 0 && voiceError == null
+        ) {
+            val switching = aiSettings.failoverEnabled && aiReadyCount > 1
+            msg = when {
+                switching -> "Ready — $aiReadyCount AIs ✓ (auto-switch)"
+                aiReadyCount > 1 -> "Ready — $aiReadyCount AIs ✓"
+                else -> "Ready — key ✓"
+            }
         }
         v.text = msg
         v.setTextColor(color)
     }
 
+    /**
+     * The AI chain — every provider, key and health record — from the mirrors
+     * the Flutter app and the keyboard's own settings screen write. Never
+     * throws: a broken config falls back to the built-in Gemini entry, so the
+     * mic and the gear always have something to show and to retry on.
+     */
+    private fun loadAiConfig(): AiSettings {
+        val settings = try {
+            AiConfigStore.load(this)
+        } catch (t: Throwable) {
+            Log.e(TAG, "loadAiConfig failed", t)
+            AiSettings.EMPTY
+        }.normalized()
+        aiSettings = settings
+        aiReadyCount = AiFailover.ready(settings, System.currentTimeMillis(), true).size
+        Log.d(
+            TAG,
+            "ai config: ${settings.backends.size} backend(s) ready=$aiReadyCount " +
+                "preferred=${settings.preferredId.ifBlank { "none" }} " +
+                "failover=${settings.failoverEnabled}/x${settings.maxAttempts}"
+        )
+        return settings
+    }
+
     private fun fmtTime(totalSeconds: Long): String =
         "${totalSeconds / 60}:${(totalSeconds % 60).toString().padStart(2, '0')}"
 
-    /**
-     * (API key, model id) from the prefs the Flutter app writes.
-     *
-     * The shared_preferences plugin prefixes keys ("flutter.*"); if the known
-     * names miss (different plugin version, different process in-memory copy,
-     * …), fall back to scanning the file for anything that looks like a
-     * Gemini key / model list, and finally to reading the XML straight from
-     * disk.
-     */
-    private fun loadGeminiConfig(): Pair<String, String> {
-        var apiKey = ""
-        var defaultModel: String? = null
-        var firstModel: String? = null
-        // 1) Plain file written by the keyboard's own settings screen — the
-        //    most direct source: no SharedPreferences caching, no key naming
-        //    schemes, just two lines on disk.
-        try {
-            val f = File(filesDir, GEMINI_KEYS_FILE)
-            if (f.exists()) {
-                val lines = f.readLines()
-                if (lines.isNotEmpty() && lines[0].isNotBlank()) apiKey = lines[0].trim()
-                if (lines.size > 1 && lines[1].isNotBlank()) defaultModel = lines[1].trim()
-                if (!apiKey.isBlank()) Log.d(TAG, "gemini config: from key file")
-            }
-        } catch (t: Throwable) {
-            Log.e(TAG, "gemini key file read failed", t)
-        }
-        // 2) Prefs (the Flutter app writes these; plugin prefixes keys).
-        try {
-            val prefs =
-                getSharedPreferences("${packageName}_preferences", Context.MODE_PRIVATE)
-            if (apiKey.isBlank()) {
-                apiKey = prefs.getString("flutter.$kPrefGeminiKey", null)
-                    ?: prefs.getString(kPrefGeminiKey, null)
-                    ?: ""
-                if (apiKey.isBlank()) {
-                    for ((name, value) in prefs.all) {
-                        if (value is String && value.length >= 20 &&
-                            (name.contains("gemini", ignoreCase = true) ||
-                                value.trimStart().startsWith("AIza"))
-                        ) {
-                            apiKey = value
-                            Log.w(TAG, "gemini key found under unexpected pref: $name")
-                            break
-                        }
-                    }
-                }
-                if (apiKey.isBlank()) {
-                    apiKey = prefsFromDisk("flutter.$kPrefGeminiKey")
-                        ?: prefsFromDisk(kPrefGeminiKey) ?: ""
-                    if (!apiKey.isBlank()) Log.w(TAG, "gemini key read from disk file")
-                }
-            }
-            if (defaultModel == null) {
-                var raw = prefs.getString("flutter.$kPrefModels", null)
-                    ?: prefs.getString(kPrefModels, null)
-                if (raw.isNullOrBlank()) {
-                    for ((name, value) in prefs.all) {
-                        if (name.contains("model", ignoreCase = true) &&
-                            value is String &&
-                            value.trimStart().startsWith("[") &&
-                            value.contains("\"id\"")
-                        ) {
-                            raw = value
-                            Log.w(TAG, "models found under unexpected pref: $name")
-                            break
-                        }
-                    }
-                }
-                if (raw.isNullOrBlank()) {
-                    raw = prefsFromDisk("flutter.$kPrefModels")
-                        ?: prefsFromDisk(kPrefModels)
-                }
-                if (!raw.isNullOrBlank()) {
-                    val arr = JSONArray(raw)
-                    for (i in 0 until arr.length()) {
-                        val obj = arr.optJSONObject(i) ?: continue
-                        val id = obj.optString("id").trim()
-                        if (id.isEmpty()) continue
-                        if (obj.optBoolean("default", false)) {
-                            defaultModel = id
-                            break
-                        }
-                        if (firstModel == null) firstModel = id
-                    }
-                }
-            }
-        } catch (t: Throwable) {
-            Log.e(TAG, "loadGeminiConfig failed", t)
-        }
-        val modelId = defaultModel ?: firstModel ?: GeminiApi.DEFAULT_MODEL_ID
-        hasGeminiKey = !apiKey.isBlank()
-        Log.d(
-            TAG,
-            "gemini config: key=" +
-                (if (apiKey.isBlank()) "MISSING" else "ok (${apiKey.length} chars)") +
-                " model=$modelId"
-        )
-        return apiKey to modelId
-    }
-
-    /**
-     * Last resort: read the prefs XML straight from disk. Immune to any
-     * in-memory staleness if the IME ever runs in a different process than
-     * the settings app.
-     */
-    private fun prefsFromDisk(key: String): String? {
-        return try {
-            val file = File(filesDir, "../shared_prefs/${packageName}_preferences.xml")
-            if (!file.exists()) return null
-            Regex("""<string name="${Regex.escape(key)}">([^<]*)</string>""")
-                .find(file.readText())
-                ?.groupValues?.get(1)
-                ?.let {
-                    it.replace("&lt;", "<")
-                        .replace("&gt;", ">")
-                        .replace("&quot;", "\"")
-                        .replace("&amp;", "&")
-                }
-        } catch (t: Throwable) {
-            null
-        }
-    }
-
     // endregion
 
-    // region Text output
+    // region Text input, composition, and suggestions
+
+    private fun composingEditor(ic: InputConnection): ComposingEditor = object : ComposingEditor {
+        override fun setComposing(text: String): Boolean = ic.setComposingText(text, 1)
+        override fun commit(text: String): Boolean = ic.commitText(text, 1)
+        override fun finishComposing(): Boolean = ic.finishComposingText()
+    }
+
+    // Some custom editors cannot provide surrounding or selected text.
+    private fun readSelectedText(ic: InputConnection): CharSequence? =
+        try { ic.getSelectedText(0) } catch (_: Exception) { null }
+
+    private fun readBeforeCursor(ic: InputConnection, length: Int): String? =
+        try { ic.getTextBeforeCursor(length, 0)?.toString() } catch (_: Exception) { null }
 
     private fun commitChar(c: String) {
         val ic = currentInputConnection ?: return
-        var out = c
-        if (isShifted && out.length == 1 && out[0].isLetter()) {
-            out = out.uppercase()
-        }
-        // Batch the edit so the editor applies it in one pass — this is what
-        // keeps fast typing from dropping characters on slow editors.
+        if (composition.active) finishCompositionIfCursorMoved(ic, readSelectedText(ic))
+        val out = if (isShifted) c.uppercase(Locale.ROOT) else c
+        val useComposition = editorPolicy.shouldCompose(effectiveLanguage)
+        val wasDirectOnly = composition.directOnly
         ic.beginBatchEdit()
-        try {
-            ic.commitText(out, 1)
+        val inserted = try {
+            if (useComposition) composition.type(out, effectiveLanguage, composingEditor(ic))
+            else {
+                composition.finish(composingEditor(ic))
+                ic.commitText(out, 1)
+            }
         } finally {
             ic.endBatchEdit()
         }
-        // Drop a one-shot shift without rebuilding the whole keyboard — a full
-        // rebuild on every keystroke is what made fast typing drop letters.
+        if (!inserted) return
+        if (!wasDirectOnly && composition.directOnly && effectiveLanguage == KeyboardLanguage.BANGLA) {
+            Toast.makeText(this, "This field does not support Bangla composition; typing in English instead.", Toast.LENGTH_LONG).show()
+        }
+        if (editorPolicy.suggestions) typingMode = true
+        requestSuggestions()
         val newMode = afterCommit(shiftMode)
         if (newMode != shiftMode) {
             shiftMode = newMode
             refreshShift()
         }
-        maybeAutoCapitalize()
     }
 
     private fun commitRaw(text: String) {
         val ic = currentInputConnection ?: return
+        finishComposition()
         ic.beginBatchEdit()
+        try { ic.commitText(text, 1) } finally { ic.endBatchEdit() }
+        if (editorPolicy.suggestions) typingMode = true
+        requestSuggestions()
+        if (text == " ") maybeAutoCapitalize()
+    }
+
+    private fun finishComposition() {
+        composition.finish(currentInputConnection?.let(::composingEditor))
+        composingStart = -1
+        composingEnd = -1
+        suggestionRevision++
+        completions = emptyList()
+        refreshToolbar()
+    }
+
+    private fun finishCompositionIfCursorMoved(ic: InputConnection, selected: CharSequence?) {
+        if (!composition.active) return
+        val before = readBeforeCursor(ic, composition.displayed.length)
+        if (KeyboardUiState.compositionDisplaced(composition.displayed, selected, before)) {
+            // finishComposingText keeps the old word; the next edit uses the
+            // editor's current cursor/selection instead of replacing that word.
+            finishComposition()
+        }
+    }
+
+    private fun deleteBackward() {
+        val ic = currentInputConnection ?: return
+        val editor = composingEditor(ic)
+        // A selection takes precedence over the composing buffer. Its contents
+        // are inspected only transiently and are never stored or logged.
+        val selected = readSelectedText(ic)
+        val hasSelection = !selected.isNullOrEmpty() ||
+            (selectionStart >= 0 && selectionEnd >= 0 && selectionStart != selectionEnd)
+        if (hasSelection) {
+            finishComposition()
+            ic.commitText("", 1)
+            requestSuggestions()
+            return
+        }
+        finishCompositionIfCursorMoved(ic, selected)
+        if (composition.active && composition.backspace(editor)) {
+            if (editorPolicy.suggestions) typingMode = true
+            requestSuggestions()
+            return
+        }
+        if (!editorPolicy.sensitive) {
+            // ICU's character iterator respects combining marks, conjuncts, and
+            // surrogate pairs much better than deleting one UTF-16 code unit.
+            val before = readBeforeCursor(ic, 128)
+            if (!before.isNullOrEmpty()) {
+                val iterator = BreakIterator.getCharacterInstance(Locale.ROOT)
+                iterator.setText(before)
+                val boundary = iterator.preceding(before.length)
+                if (boundary >= 0) ic.deleteSurroundingText(before.length - boundary, 0)
+                else ic.deleteSurroundingTextInCodePoints(1, 0)
+            } else {
+                ic.deleteSurroundingTextInCodePoints(1, 0)
+            }
+        } else {
+            // Don't inspect the preceding password/PIN text.
+            ic.deleteSurroundingTextInCodePoints(1, 0)
+        }
+        requestSuggestions()
+    }
+
+    private fun loadPhoneticEngine() {
         try {
-            ic.commitText(text, 1)
-        } finally {
-            ic.endBatchEdit()
+            val rules = assets.open("avro/AvroPhonetic.tsv").bufferedReader(Charsets.UTF_8).use { it.readText() }
+            phoneticEngine = PhoneticEngine(AvroGrammar.parse(rules))
+        } catch (t: Throwable) {
+            Log.e(TAG, "Could not load the bundled Bangla rules", t)
+        }
+    }
+
+    private fun loadSuggestionsInBackground() {
+        suggestionExecutor.execute {
+            try {
+                val english = assets.open("dictionaries/words_en.txt").bufferedReader(Charsets.UTF_8).use { it.readLines() }
+                val bangla = assets.open("dictionaries/words_bn.txt").bufferedReader(Charsets.UTF_8).use { it.readLines() }
+                val index = SuggestionEngine(english, bangla)
+                handler.post {
+                    if (!destroyed) {
+                        suggestionEngine = index
+                        requestSuggestions()
+                    }
+                }
+            } catch (t: Throwable) {
+                Log.e(TAG, "Could not load offline suggestions", t)
+            }
+        }
+    }
+
+    private fun requestSuggestions() {
+        val revision = ++suggestionRevision
+        completions = emptyList()
+        refreshToolbar()
+        val engine = suggestionEngine ?: return
+        if (!typingMode || !editorPolicy.suggestions || !composition.active) return
+        val prefix = composition.displayed
+        val language = composition.language ?: return
+        val stamp = AsyncStamp(editorSessionId, revision)
+        suggestionExecutor.execute {
+            if (!stamp.isCurrent(editorSessionId, suggestionRevision, !destroyed, true)) return@execute
+            val result = engine.completions(language, prefix)
+            handler.post {
+                if (stamp.isCurrent(editorSessionId, suggestionRevision, !destroyed, editorPolicy.suggestions) &&
+                    composition.active && composition.displayed == prefix && composition.language == language
+                ) {
+                    completions = result
+                    refreshToolbar()
+                }
+            }
+        }
+    }
+
+    private fun chooseSuggestion(index: Int) {
+        if (!editorPolicy.suggestions || !hasVerifiedComposingRange()) return
+        val current = composition.displayed
+        val chosen = KeyboardUiState.suggestionSlots(current, completions).getOrNull(index) ?: return
+        val ic = currentInputConnection ?: return
+        // Never replace a stale word or a selection after cursor/editor changes.
+        if (!readSelectedText(ic).isNullOrEmpty() || readBeforeCursor(ic, current.length) != current) {
+            finishComposition()
+            return
+        }
+        ic.beginBatchEdit()
+        val accepted = try { composition.accept(chosen, composingEditor(ic)) } finally { ic.endBatchEdit() }
+        if (accepted) {
+            composingStart = -1
+            composingEnd = -1
+            requestSuggestions()
         }
     }
 
@@ -891,18 +1296,27 @@ class KeyboardService : InputMethodService() {
         val shifted = isShifted
         for (key in letterKeyViews) {
             val c = key.tag as? String ?: continue
-            key.updateLabel(letterLabel(c, shifted))
+            val label = letterLabel(c, shifted)
+            key.updateLabel(label)
+            val digitIndex = LETTER_ROW1.indexOf(c)
+            val digit = if (digitIndex >= 0) NUMBERS[digitIndex].toString() else null
+            key.contentDescription = letterDescription(label, digit)
         }
         val p = palette()
         shiftKeyView?.let { key ->
+            // Shift changes without rebuilding the key, so update its surface
+            // as well as its icon; otherwise the active icon can lose contrast.
+            key.keyColors = if (shifted) p.accent to p.accentPressed else p.wideKey to p.wideKeyPressed
+            key.borderColor = p.wideKeyBorder
+            key.activeBorderColor = key.borderColor
             key.active = shifted
             key.updateTextColor(if (shifted) p.onAccent else p.keyText)
         }
     }
 
-    /** Return from a number/symbol page to letters after a key commits text. */
+    /** Keep numeric/date/phone fields on their numeric page after each digit. */
     private fun returnToLettersIfNeeded() {
-        if (page == Page.LETTERS) return
+        if (!KeyboardUiState.returnToLetters(page == Page.LETTERS, editorPolicy.numeric)) return
         page = Page.LETTERS
         symbolAlt = false
         rebuild()
@@ -910,21 +1324,18 @@ class KeyboardService : InputMethodService() {
 
     private fun pressEnter() {
         val ic = currentInputConnection ?: return
+        finishComposition()
         if (!sendDefaultEditorAction(true)) {
             ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER))
             ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER))
         }
     }
 
-    /** Capitalize the next letter after ". " / "! " / "? ". */
+    /** Capitalize after a sentence boundary, never in Bangla or sensitive fields. */
     private fun maybeAutoCapitalize() {
-        if (isShifted || passwordField || page != Page.LETTERS) return
-        val before = currentInputConnection?.getTextBeforeCursor(2, 0)?.toString()
-            ?: return
-        if (before.length >= 2 &&
-            before[before.length - 1] == ' ' &&
-            before[before.length - 2] in ".!?"
-        ) {
+        if (isShifted || !editorPolicy.suggestions || effectiveLanguage != KeyboardLanguage.ENGLISH || page != Page.LETTERS) return
+        val before = currentInputConnection?.let { readBeforeCursor(it, 2) } ?: return
+        if (before.length >= 2 && before.last() == ' ' && before[before.length - 2] in ".!?") {
             shiftMode = autoCapitalizeMode()
             refreshShift()
         }
@@ -932,7 +1343,57 @@ class KeyboardService : InputMethodService() {
 
     // endregion
 
-    // region Feedback, prefs, theme
+    // region Language, feedback, prefs, theme
+
+    private fun switchLanguage() {
+        if (voiceState != VoiceState.IDLE) {
+            Toast.makeText(this, "Finish voice input before switching languages.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (!editorPolicy.phonetic) {
+            Toast.makeText(this, "English input is used for this field.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val next = keyboardLanguage.next()
+        if (next == KeyboardLanguage.BANGLA && phoneticEngine == null) {
+            Toast.makeText(this, "Bangla typing is temporarily unavailable.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        finishComposition()
+        keyboardLanguage = next
+        saveLanguage()
+        shiftMode = ShiftMode.OFF
+        typingMode = false
+        syncSystemSubtype(next)
+        rebuild()
+    }
+
+    private fun saveLanguage() {
+        getSharedPreferences("${packageName}_preferences", Context.MODE_PRIVATE)
+            .edit().putString(kPrefLanguage, keyboardLanguage.code).apply()
+    }
+
+    /** Keep Android's selected subtype in sync when the platform permits it. */
+    @Suppress("DEPRECATION")
+    private fun syncSystemSubtype(language: KeyboardLanguage) {
+        try {
+            val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+            val info = imm.enabledInputMethodList.firstOrNull {
+                it.serviceInfo.packageName == packageName && it.serviceInfo.name == KeyboardService::class.java.name
+            } ?: return
+            val subtype = (0 until info.subtypeCount).asSequence().map { info.getSubtypeAt(it) }
+                .firstOrNull { KeyboardLanguage.fromCode(it.locale) == language } ?: return
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                switchInputMethod(info.id, subtype)
+            } else {
+                val token = window?.window?.attributes?.token ?: return
+                imm.setInputMethodAndSubtype(token, info.id, subtype)
+            }
+        } catch (t: Throwable) {
+            // Internal switching still works if an OEM refuses a subtype change.
+            Log.w(TAG, "Could not synchronize the system language subtype", t)
+        }
+    }
 
     private fun onKeyFeedback(key: View) {
         if (hapticsEnabled) {
@@ -950,18 +1411,18 @@ class KeyboardService : InputMethodService() {
     }
 
     /**
-     * Opens the native Gemini key/model screen. It lives in the same package
-     * and process as this IME, so its saved key is guaranteed to be what
-     * [loadGeminiConfig] reads.
+     * Opens the native AI screen (keys, models, the failover chain). It lives
+     * in the same package and process as this IME, so what it saves is
+     * guaranteed to be what [loadAiConfig] reads.
      */
-    private fun openGeminiSettings() {
+    private fun openAiSettings() {
         try {
             startActivity(
-                Intent(this, GeminiSettingsActivity::class.java)
+                Intent(this, AiSettingsActivity::class.java)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             )
         } catch (t: Throwable) {
-            Log.e(TAG, "openGeminiSettings failed", t)
+            Log.e(TAG, "openAiSettings failed", t)
         }
     }
 
@@ -990,6 +1451,7 @@ class KeyboardService : InputMethodService() {
                     "flutter.$kPrefTheme",
                     prefs.getString(kPrefTheme, "system") ?: "system"
                 ) ?: "system"
+            keyboardLanguage = KeyboardLanguage.fromCode(prefs.getString(kPrefLanguage, "en"))
             Log.d(TAG, "prefs: haptics=$hapticsEnabled sound=$soundEnabled theme=$themeMode")
         } catch (t: Throwable) {
             Log.e(TAG, "loadPrefs failed", t)
@@ -1018,12 +1480,11 @@ class KeyboardService : InputMethodService() {
         const val kPrefHaptics = "haptics"
         const val kPrefSound = "sound"
         const val kPrefTheme = "theme"
-        const val kPrefGeminiKey = "gemini_api_key"
-        const val kPrefModels = "gemini_models"
+        const val kPrefLanguage = "ime_language"
 
-        /** Plain file (key\nmodel\n) written by [GeminiSettingsActivity]
-         *  and read first by [loadGeminiConfig]. */
-        const val GEMINI_KEYS_FILE = "gemini_keys.txt"
+        /* Voice AI config (the chain plus the failover knobs) lives in
+         * [AiConfigStore]; the legacy `gemini_api_key` / `gemini_models` prefs
+         * and `gemini_keys.txt` are its migration sources and mirrors. */
 
         const val VOICE_MAX_MS = 3 * 60 * 1000L
         const val TRANSCRIBE_PROMPT =
@@ -1031,12 +1492,18 @@ class KeyboardService : InputMethodService() {
                 "transcript text — no explanations, labels, timestamps or language names. " +
                 "Keep the original language of the speech."
 
-        const val KEY_ROW_DP = 54
-        const val BOTTOM_ROW_DP = 58
-        const val TOOLBAR_ROW_DP = 42
-        const val ROW_GAP_DP = 4
-        const val KEY_MARGIN_DP = 2
-        const val KEY_CORNER_RADIUS_DP = 6f
+        // Aero geometry: airy gutters, soft corners, taller rows. The shadow
+        // gap is the room each key needs inside its row so its elevation
+        // shadow is not clipped by the row bounds.
+        const val KEY_ROW_DP = 58
+        const val BOTTOM_ROW_DP = 60
+        const val TOOLBAR_ROW_DP = 44
+        const val ROW_GAP_DP = 6
+        const val KEY_MARGIN_DP = 3
+        const val KEY_CORNER_RADIUS_DP = 13f
+        const val KEY_CORNER_RADIUS_FN_DP = 15f
+        const val KEY_SHADOW_GAP_DP = 2
+        const val KEY_ELEVATION_DP = 1.6f
         const val BREATH_BAR_DP = 36
         const val BACKSPACE_START_MS = 400L
         const val BACKSPACE_REPEAT_MS = 55L

@@ -1,0 +1,413 @@
+# Generated from AvroPhonetic.json; MPL-2.0. See NOTICE.txt.
+H	vowel	aeiou
+H	consonant	bcdfghjklmnpqrstvwxyz
+H	casesensitive	oiudgjnrstyz
+H	number	1234567890
+P	NgkSh	ঙ্ক্ষ
+P	Ngkkh	ঙ্ক্ষ
+P	NGch	ঞ্ছ
+P	NGjh	ঞ্ঝ
+P	Nggh	ঙ্ঘ
+P	Ngkh	ঙ্খ
+P	Ngkx	ঙ্ক্ষ
+P	ShTh	ষ্ঠ
+P	Shph	ষ্ফ
+P	kShN	ক্ষ্ণ
+P	kShm	ক্ষ্ম
+P	kkhN	ক্ষ্ণ
+P	kkhm	ক্ষ্ম
+P	ngOI	ঙ্গৈ
+P	ngOU	ঙ্গৌ
+P	rri`	ৃ
+P	shch	শ্ছ
+P	...	...
+P	Gdh	গ্ধ
+P	Ghn	ঘ্ন
+P	NDh	ণ্ঢ
+P	NGc	ঞ্চ
+P	NGj	ঞ্জ
+P	NGr	ঞর
+P	NTh	ণ্ঠ
+P	Ngg	ঙ্গ
+P	Ngk	ঙ্ক
+P	Ngm	ঙ্ম
+P	Ngr	ঙর
+P	Ngx	ঙ্ষ
+P	OI`	ৈ
+P	OU`	ৌ
+P	Sch	শ্ছ
+P	ShN	ষ্ণ
+P	ShT	ষ্ট
+P	Shf	ষ্ফ
+P	Shk	ষ্ক
+P	Shm	ষ্ম
+P	Shp	ষ্প
+P	bdh	ব্ধ
+P	bhl	ভ্ল
+P	cNG	চ্ঞ
+P	cch	চ্ছ
+P	dbh	দ্ভ
+P	ddh	দ্ধ
+P	dgh	দ্ঘ
+P	dhm	ধ্ম
+P	dhn	ধ্ন
+P	ee`	ী
+P	gdh	গ্ধ
+P	ghn	ঘ্ন
+P	jNG	জ্ঞ
+P	jjh	জ্ঝ
+P	kSh	ক্ষ
+P	kkh	ক্ষ
+P	ksh	কশ
+P	kxN	ক্ষ্ণ
+P	kxm	ক্ষ্ম
+P	lbh	ল্ভ
+P	ldh	ল্ধ
+P	lgh	লঘ
+P	lkh	লখ
+P	lph	লফ
+P	mbh	ম্ভ
+P	mph	ম্ফ
+P	mpl	মপ্ল
+P	mth	ম্থ
+P	nTh	ন্ঠ
+P	nch	ঞ্ছ
+P	ndh	ন্ধ
+P	ngI	ঙ্গী
+P	ngO	ঙ্গো
+P	ngU	ঙ্গূ
+P	nga	ঙ্গা
+P	nge	ঙ্গে
+P	ngh	ঙ্ঘ
+P	ngi	ঙ্গি
+P	ngo	ঙ্গ
+P	ngr	ংর
+P	ngu	ঙ্গু
+P	njh	ঞ্ঝ
+P	nkh	ঙ্খ
+P	nsh	নশ
+P	nth	ন্থ
+P	oo`	ু
+P	phl	ফ্ল
+P	psh	পশ
+P	rrZ	রর‍্য
+P	rri	ৃ
+R	ঋ
+M	prefix	!consonant	
+R	ঋ
+M	prefix	punctuation	
+P	rry	রর‍্য
+P	shc	শ্চ
+P	shl	শ্ল
+P	shm	শ্ম
+P	shn	শ্ন
+P	sht	শ্ত
+P	skh	স্খ
+P	skl	স্ক্ল
+P	sph	স্ফ
+P	spl	স্প্ল
+P	sth	স্থ
+P	t``	ৎ
+P	tth	ত্থ
+P	,,	্‌
+P	..	।।
+P	.`	.
+P	:`	:
+P	AZ	অ্যা
+P	A`	া
+P	DD	ড্ড
+P	Dh	ঢ
+P	GG	জ্ঞ
+P	GN	গ্ণ
+P	Gg	জ্ঞ
+P	Gh	ঘ
+P	Gl	গ্ল
+P	Gm	গ্ম
+P	Gn	গ্ন
+P	I`	ী
+P	ND	ণ্ড
+P	NG	ঞ
+P	NN	ণ্ণ
+P	NT	ণ্ট
+P	Ng	ঙ
+P	Nm	ণ্ম
+P	Nn	ণ্ন
+P	OI	ৈ
+R	ঐ
+M	prefix	!consonant	
+R	ঐ
+M	prefix	punctuation	
+P	OU	ৌ
+R	ঔ
+M	prefix	!consonant	
+R	ঔ
+M	prefix	punctuation	
+P	O`	ো
+P	Rg	ড়্গ
+P	Rh	ঢ়
+P	Sc	শ্চ
+P	Sc	শ্চ
+P	Sh	ষ
+P	Sl	শ্ল
+P	Sm	শ্ম
+P	Sn	শ্ন
+P	St	শ্ত
+P	TT	ট্ট
+P	Th	ঠ
+P	Tm	ট্ম
+P	U`	ূ
+P	^`	^
+P	aZ	অ্যা
+P	a`	া
+P	bb	ব্ব
+P	bd	ব্দ
+P	bh	ভ
+P	bj	ব্জ
+P	bl	ব্ল
+P	cc	চ্চ
+P	ch	ছ
+P	dd	দ্দ
+P	dg	দ্গ
+P	dh	ধ
+P	dm	দ্ম
+P	dv	দ্ভ
+P	e`	ে
+P	ee	ী
+R	ঈ
+M	prefix	!consonant	
+M	suffix	!exact	`
+R	ঈ
+M	prefix	punctuation	
+M	suffix	!exact	`
+P	fl	ফ্ল
+P	gG	জ্ঞ
+P	gN	গ্ণ
+P	gg	জ্ঞ
+P	gh	ঘ
+P	gl	গ্ল
+P	gm	গ্ম
+P	gn	গ্ন
+P	hN	হ্ণ
+P	hl	হ্ল
+P	hm	হ্ম
+P	hn	হ্ন
+P	i`	ি
+P	jh	ঝ
+P	jj	জ্জ
+P	kT	ক্ট
+P	kh	খ
+P	kk	ক্ক
+P	kl	ক্ল
+P	ks	ক্স
+P	kt	ক্ত
+P	kx	ক্ষ
+P	lD	ল্ড
+P	lT	ল্ট
+P	lb	ল্ব
+P	lg	ল্গ
+P	lk	ল্ক
+P	ll	ল্ল
+P	lm	ল্ম
+P	lp	ল্প
+P	lv	ল্ভ
+P	mb	ম্ব
+P	mf	ম্ফ
+P	ml	ম্ল
+P	mm	ম্ম
+P	mn	ম্ন
+P	mp	ম্প
+P	mv	ম্ভ
+P	nD	ন্ড
+P	nT	ন্ট
+P	nc	ঞ্চ
+P	nd	ন্দ
+P	ng	ং
+P	nj	ঞ্জ
+P	nk	ঙ্ক
+P	nm	ন্ম
+P	nn	ন্ন
+P	ns	ন্স
+P	nt	ন্ত
+P	oZ	অ্য
+P	o`	
+P	oo	ু
+R	উ
+M	prefix	!consonant	
+M	suffix	!exact	`
+R	উ
+M	prefix	punctuation	
+M	suffix	!exact	`
+P	pT	প্ট
+P	ph	ফ
+P	pl	প্ল
+P	pn	প্ন
+P	pp	প্প
+P	ps	প্স
+P	pt	প্ত
+P	rZ	র‍্য
+R	্র্য
+M	prefix	consonant	
+M	prefix	!exact	r
+M	prefix	!exact	y
+M	prefix	!exact	w
+M	prefix	!exact	x
+P	rr	রর
+R	র্
+M	prefix	!consonant	
+M	suffix	!vowel	
+M	suffix	!exact	r
+M	suffix	!punctuation	
+R	্রর
+M	prefix	consonant	
+M	prefix	!exact	r
+P	ry	র‍্য
+R	্র্য
+M	prefix	consonant	
+M	prefix	!exact	r
+M	prefix	!exact	y
+M	prefix	!exact	w
+M	prefix	!exact	x
+P	sT	স্ট
+P	sf	স্ফ
+P	sh	শ
+P	sk	স্ক
+P	sl	স্ল
+P	sm	স্ম
+P	sn	স্ন
+P	sp	স্প
+P	st	স্ত
+P	th	থ
+P	tm	ত্ম
+P	tn	ত্ন
+P	tt	ত্ত
+P	u`	ু
+P	vl	ভ্ল
+P	$	৳
+P	,	,
+P	.	।
+R	.
+M	suffix	number	
+P	0	০
+P	1	১
+P	2	২
+P	3	৩
+P	4	৪
+P	5	৫
+P	6	৬
+P	7	৭
+P	8	৮
+P	9	৯
+P	:	ঃ
+R	:
+M	suffix	number	
+P	D	ড
+P	G	গ
+P	I	ী
+R	ঈ
+M	prefix	!consonant	
+M	suffix	!exact	`
+R	ঈ
+M	prefix	punctuation	
+M	suffix	!exact	`
+P	J	জ
+P	N	ণ
+P	O	ো
+R	ও
+M	prefix	!consonant	
+R	ও
+M	prefix	punctuation	
+P	R	ড়
+P	S	শ
+P	T	ট
+P	U	ূ
+R	ঊ
+M	prefix	!consonant	
+M	suffix	!exact	`
+R	ঊ
+M	prefix	punctuation	
+M	suffix	!exact	`
+P	Y	য়
+P	Z	্য
+P	^	ঁ
+P	`	
+P	a	া
+R	আ
+M	prefix	punctuation	
+M	suffix	!exact	`
+R	য়া
+M	prefix	!consonant	
+M	prefix	!exact	a
+M	suffix	!exact	`
+R	আ
+M	prefix	exact	a
+M	suffix	!exact	`
+P	b	ব
+P	c	চ
+P	d	দ
+P	e	ে
+R	এ
+M	prefix	!consonant	
+M	suffix	!exact	`
+R	এ
+M	prefix	punctuation	
+M	suffix	!exact	`
+P	f	ফ
+P	g	গ
+P	h	হ
+P	i	ি
+R	ই
+M	prefix	!consonant	
+M	suffix	!exact	`
+R	ই
+M	prefix	punctuation	
+M	suffix	!exact	`
+P	j	জ
+P	k	ক
+P	l	ল
+P	m	ম
+P	n	ন
+P	o	
+R	ও
+M	prefix	vowel	
+M	prefix	!exact	o
+R	অ
+M	prefix	vowel	
+M	prefix	exact	o
+R	অ
+M	prefix	punctuation	
+P	p	প
+P	q	ক
+P	r	র
+R	্র
+M	prefix	consonant	
+M	prefix	!exact	r
+M	prefix	!exact	y
+M	prefix	!exact	w
+M	prefix	!exact	x
+M	prefix	!exact	Z
+P	s	স
+P	t	ত
+P	u	ু
+R	উ
+M	prefix	!consonant	
+M	suffix	!exact	`
+R	উ
+M	prefix	punctuation	
+M	suffix	!exact	`
+P	v	ভ
+P	w	ও
+R	ওয়
+M	prefix	punctuation	
+M	suffix	vowel	
+R	্ব
+M	prefix	consonant	
+P	x	ক্স
+R	এক্স
+M	prefix	punctuation	
+P	y	্য
+R	য়
+M	prefix	!consonant	
+M	prefix	!punctuation	
+R	ইয়
+M	prefix	punctuation	
+P	z	য

@@ -1,0 +1,7 @@
+rupantor-corpus.tsv — input/expected pairs taken from the unit tests in
+https://github.com/OpenBangla/rupantor-rs/blob/92902e31fe43a385df25d66e05437b74069dbd06/src/parser.rs
+Licence: Mozilla Public License 2.0 (see ../../../main/resources/avro/LICENSE-MPL-2.0.txt).
+Used to check that Lipi's PhoneticEngine produces the same output as the reference parser.
+
+In this repository, the MPL-2.0 licence is bundled at
+android/app/src/main/assets/avro/LICENSE-MPL-2.0.txt (relative to the repo root).

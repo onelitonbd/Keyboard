@@ -29,6 +29,15 @@ fun main() {
         check(KeyboardLayout.letterLabel("a", shifted) == "a")
     }
 
+    test("top row pairs q through p with 1 through 0 in order") {
+        check(KeyboardLayout.LETTER_ROW1 == "qwertyuiop")
+        check(KeyboardLayout.NUMBERS == "1234567890")
+        check(KeyboardLayout.LETTER_ROW1.zip(KeyboardLayout.NUMBERS) == listOf(
+            'q' to '1', 'w' to '2', 'e' to '3', 'r' to '4', 't' to '5',
+            'y' to '6', 'u' to '7', 'i' to '8', 'o' to '9', 'p' to '0'
+        ))
+    }
+
     test("numbers and symbols are not changed by shift") {
         for (c in KeyboardLayout.NUMBERS + "@#\$%&*()_+-=[]{}|;:',.<>/?") {
             check(KeyboardLayout.letterLabel(c.toString(), shifted = true) == c.toString())

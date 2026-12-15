@@ -2,7 +2,16 @@ package com.example.keyboard
 
 import android.graphics.Color
 
-/** Color scheme for the keyboard surface and rectangular keys. */
+/**
+ * Color scheme for the keyboard surface and keys.
+ *
+ * The look is "Aero": soft, frosted, borderless. Depth comes from the panel
+ * sitting one step darker than the keys plus a real drop shadow (see
+ * KeyboardService.KEY_ELEVATION_DP) — never from a 1px outline, which is what
+ * made the old palette read like a keypad. `keyBorder`/`wideKeyBorder` are kept
+ * transparent on purpose: [KeyView] only draws a stroke when one of them is
+ * set, so a theme that *wants* outlines can still ask for one.
+ */
 data class Palette(
     val background: Int,
     val key: Int,
@@ -11,41 +20,46 @@ data class Palette(
     val wideKeyPressed: Int,
     val keyText: Int,
     val superColor: Int,
+    /** Transparent by default — see the class doc. */
     val keyBorder: Int,
     val wideKeyBorder: Int,
     val accent: Int,
     val accentPressed: Int,
-    val onAccent: Int
+    val onAccent: Int,
+    /** 1px line along the top edge of the panel: the "glass rim". */
+    val topEdge: Int
 ) {
     companion object {
         val light = Palette(
-            background = Color.parseColor("#EEF1F5"),
+            background = Color.parseColor("#F4F6FA"),
             key = Color.parseColor("#FFFFFF"),
-            keyPressed = Color.parseColor("#D7DEE8"),
-            wideKey = Color.parseColor("#DDE4EE"),
-            wideKeyPressed = Color.parseColor("#C7D2E2"),
-            keyText = Color.parseColor("#18202B"),
-            superColor = Color.parseColor("#5A6675"),
-            keyBorder = Color.parseColor("#D8DEE7"),
-            wideKeyBorder = Color.parseColor("#C9D3E0"),
-            accent = Color.parseColor("#356AE6"),
-            accentPressed = Color.parseColor("#2857C4"),
-            onAccent = Color.parseColor("#FFFFFF")
+            keyPressed = Color.parseColor("#DCE3EE"),
+            wideKey = Color.parseColor("#E9EDF5"),
+            wideKeyPressed = Color.parseColor("#C9D2E1"),
+            keyText = Color.parseColor("#101623"),
+            superColor = Color.parseColor("#8A97AC"),
+            keyBorder = Color.TRANSPARENT,
+            wideKeyBorder = Color.TRANSPARENT,
+            accent = Color.parseColor("#0A84FF"),
+            accentPressed = Color.parseColor("#0069D9"),
+            onAccent = Color.parseColor("#FFFFFF"),
+            topEdge = Color.parseColor("#B3FFFFFF")
         )
 
         val dark = Palette(
-            background = Color.parseColor("#11151C"),
-            key = Color.parseColor("#232A35"),
-            keyPressed = Color.parseColor("#364152"),
-            wideKey = Color.parseColor("#303A49"),
-            wideKeyPressed = Color.parseColor("#46556C"),
-            keyText = Color.parseColor("#F2F5F9"),
-            superColor = Color.parseColor("#A8B3C2"),
-            keyBorder = Color.parseColor("#343E4D"),
-            wideKeyBorder = Color.parseColor("#414D60"),
-            accent = Color.parseColor("#4F7BE8"),
-            accentPressed = Color.parseColor("#3D63C0"),
-            onAccent = Color.parseColor("#FFFFFF")
+            background = Color.parseColor("#12161E"),
+            key = Color.parseColor("#2C3442"),
+            keyPressed = Color.parseColor("#61708A"),
+            wideKey = Color.parseColor("#3A4454"),
+            wideKeyPressed = Color.parseColor("#7385A0"),
+            keyText = Color.parseColor("#F4F7FB"),
+            superColor = Color.parseColor("#8D9AB0"),
+            keyBorder = Color.TRANSPARENT,
+            wideKeyBorder = Color.TRANSPARENT,
+            accent = Color.parseColor("#0A84FF"),
+            accentPressed = Color.parseColor("#409CFF"),
+            onAccent = Color.parseColor("#FFFFFF"),
+            topEdge = Color.parseColor("#14FFFFFF")
         )
     }
 }

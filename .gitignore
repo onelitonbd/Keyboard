@@ -42,7 +42,8 @@ coverage/
 **/android/key.properties
 **/android/**/*.keystore
 
-# Build output
+# Build output and locally downloaded CI APKs
 /build/
+/downloaded-apks/
 **/android/app/**/*.apk
 **/android/app/**/*.aab

@@ -1,0 +1,9 @@
+AvroPhonetic.json — the Avro Phonetic transliteration grammar.
+
+Source:  https://github.com/OpenBangla/rupantor-rs  (file src/AvroPhonetic.json)
+Commit:  92902e31fe43a385df25d66e05437b74069dbd06  (downloaded 2026-11-06)
+Licence: Mozilla Public License 2.0 — see LICENSE-MPL-2.0.txt in this folder.
+Origin:  Avro Phonetic by OmicronLab (Mehdi Hasan Khan), ported by the OpenBangla project.
+
+This file is used unmodified. Under MPL 2.0 it stays under that licence; the rest of
+Jolpai Keyboard is not affected (MPL is a file-level licence).

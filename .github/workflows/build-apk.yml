@@ -5,7 +5,27 @@ on:
     branches: [ main ]
   pull_request:
     branches: [ main ]
+  # Manual run: leave the fields empty for a throw-away build, or fill them in
+  # to publish a versioned release straight from this workflow.
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Release tag (blank = build-<run>). Example: 2026.11.30'
+        required: false
+        type: string
+      release_title:
+        description: 'Release title (blank = "OneLiton Keyboard <tag>")'
+        required: false
+        type: string
+      release_notes:
+        description: 'Release notes — what is new in this version'
+        required: false
+        type: string
+      make_latest:
+        description: 'Publish as the Latest release (not a pre-release)'
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -27,51 +47,143 @@ jobs:
           unzip -q /tmp/kotlin-compiler.zip -d /tmp/kotlin
           echo "/tmp/kotlin/kotlinc/bin" >> "$GITHUB_PATH"
       - name: Keyboard layout regression tests
-        run: ./scripts/test_keyboard_layout.sh
+        env:
+          TEST_LOG: ${{ runner.temp }}/keyboard-layout-tests.log
+        run: |
+          set +e
+          ./scripts/test_keyboard_layout.sh
+          code=$?
+          set -e
+          if [ "$code" -ne 0 ]; then
+            # Artifact storage can be full on small accounts, and annotations
+            # survive anyway: surface the failing lines right on the run page.
+            echo "--- test log (exit $code) ---"
+            tail -n 80 "$TEST_LOG" || echo "(no log at $TEST_LOG)"
+            cat "$TEST_LOG" >> "$RUNNER_TEMP/ci-diagnostics.log" 2>/dev/null || true
+            if [ -s "$TEST_LOG" ]; then
+              grep -iE "error:|exception|failed|Check failed" "$TEST_LOG" \
+                | tail -n 40 \
+                | sed 's/^[[:space:]]*//; s/%/%25/g; s/\r/%0D/g; s/\n/%0A/g' \
+                | while IFS= read -r line; do echo "::error::${line}"; done
+            fi
+            exit "$code"
+          fi
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: '3.47.1'
           cache: true
       - run: flutter create . --platforms android
       - run: flutter pub get
+      - name: Flutter unit + widget tests
+        run: |
+          set -o pipefail
+          flutter test 2>&1 | tee -a "$RUNNER_TEMP/ci-diagnostics.log"
       - name: Build split-per-ABI release APKs
-        run: flutter build apk --release --split-per-abi --target-platform android-arm,android-arm64,android-x64
+        run: |
+          set -o pipefail
+          flutter build apk --release --split-per-abi --target-platform android-arm,android-arm64,android-x64 2>&1 | tee -a "$RUNNER_TEMP/ci-diagnostics.log"
+          mkdir -p "$RUNNER_TEMP/keyboard-split-apks"
+          cp build/app/outputs/flutter-apk/app-*-release.apk "$RUNNER_TEMP/keyboard-split-apks/"
+      - name: Build universal release APK
+        run: |
+          set -o pipefail
+          flutter build apk --release --target-platform android-arm,android-arm64,android-x64 2>&1 | tee -a "$RUNNER_TEMP/ci-diagnostics.log"
       - name: Build release App Bundle
-        run: flutter build appbundle --release
+        run: |
+          set -o pipefail
+          flutter build appbundle --release 2>&1 | tee -a "$RUNNER_TEMP/ci-diagnostics.log"
       - name: Rename APKs for release
         run: |
           cd build/app/outputs/flutter-apk
-          for f in app-*-release.apk; do
-            [ -f "$f" ] || continue
-            abi=$(echo "$f" | sed -E 's/app-(.*)-release\.apk/\1/')
-            mv "$f" "keyboard-${abi}-release.apk"
+          for abi in armeabi-v7a arm64-v8a x86_64; do
+            mv "$RUNNER_TEMP/keyboard-split-apks/app-${abi}-release.apk" "keyboard-${abi}-release.apk"
           done
+          mv app-release.apk keyboard-universal-release.apk
           ls -lh
+      - name: Verify APK signatures and universal architectures
+        run: |
+          cd build/app/outputs/flutter-apk
+          apksigner=$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -1)
+          test -n "$apksigner"
+          for apk in keyboard-*-release.apk; do
+            "$apksigner" verify --verbose --print-certs "$apk"
+          done
+          unzip -Z -1 keyboard-universal-release.apk > "$RUNNER_TEMP/universal-apk-files.txt"
+          for abi in armeabi-v7a arm64-v8a x86_64; do
+            grep -q "^lib/$abi/" "$RUNNER_TEMP/universal-apk-files.txt"
+          done
+          sha256sum keyboard-*-release.apk > SHA256SUMS.txt
       # Publish APK/AAB as GitHub Release assets instead of Actions artifacts.
       # Release assets are not subject to the Actions artifact storage quota
       # that previously failed the upload step. Same-repo PRs publish a
       # prerelease; pushes to main publish a full release.
+      - name: Publish the failure log as a draft release
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          LOG="${{ runner.temp }}/ci-diagnostics.log"
+          {
+            echo "Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+            echo
+            echo '```'
+            tail -c 60000 "$LOG" 2>/dev/null || echo "(nothing captured — the failing step did not write to the log)"
+            echo '```'
+          } > /tmp/ci-body.md
+          TAG="ci-log-${{ github.run_id }}"
+          gh release delete "$TAG" --cleanup-tag -y >/dev/null 2>&1 || true
+          gh release create "$TAG" --draft --title "CI log ${{ github.run_id }}" \
+            --notes-file /tmp/ci-body.md --target "${{ github.sha }}" \
+            || echo "could not publish the log; see the run page"
       - name: Compute release tag
         id: release
         if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
         env:
           PR_NUMBER: ${{ github.event.pull_request.number }}
+          WANT_TAG: ${{ github.event.inputs.release_tag }}
+          WANT_TITLE: ${{ github.event.inputs.release_title }}
+          WANT_LATEST: ${{ github.event.inputs.make_latest }}
         run: |
-          if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
-            echo "tag=pr-${PR_NUMBER}-build-${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
-            echo "name=PR #${PR_NUMBER} build ${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
+          app_version=$(sed -n 's/^version:[[:space:]]*\([0-9.]*\).*/\1/p' pubspec.yaml)
+          if [ -n "${WANT_TAG}" ]; then
+            tag="${WANT_TAG}"
+            name="${WANT_TITLE:-OneLiton Keyboard ${WANT_TAG}}"
+            prerelease=false
+            latest="${WANT_LATEST:-false}"
+          elif [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
+            tag="pr-${PR_NUMBER}-build-${GITHUB_RUN_NUMBER}"
+            name="PR #${PR_NUMBER} build ${GITHUB_RUN_NUMBER} (app ${app_version})"
+            prerelease=true
+            latest=false
           else
-            echo "tag=build-${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
-            echo "name=OneLiton Keyboard build ${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
+            tag="build-${GITHUB_RUN_NUMBER}"
+            name="OneLiton Keyboard build ${GITHUB_RUN_NUMBER} (app ${app_version})"
+            if [ "$GITHUB_REF" = "refs/heads/main" ]; then
+              prerelease=false; latest=true
+            else
+              prerelease=true; latest=false
+            fi
           fi
+          {
+            echo "tag=${tag}"
+            echo "name=${name}"
+            echo "prerelease=${prerelease}"
+            echo "latest=${latest}"
+          } >> "$GITHUB_OUTPUT"
+          echo "Publishing ${tag} — ${name} (prerelease=${prerelease}, make_latest=${latest})"
       - name: Publish GitHub Release
         if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
         uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ steps.release.outputs.tag }}
           name: ${{ steps.release.outputs.name }}
+          body: ${{ github.event.inputs.release_notes }}
+          # Manual/PR builds must tag the commit actually built, not default main.
+          target_commitish: ${{ github.sha }}
           generate_release_notes: true
-          prerelease: ${{ github.ref != 'refs/heads/main' }}
+          prerelease: ${{ steps.release.outputs.prerelease }}
+          make_latest: ${{ steps.release.outputs.latest }}
           files: |
             build/app/outputs/flutter-apk/keyboard-*-release.apk
+            build/app/outputs/flutter-apk/SHA256SUMS.txt
             build/app/outputs/bundle/release/app-release.aab

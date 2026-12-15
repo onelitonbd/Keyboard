@@ -3,4 +3,5 @@
     <string name="app_name">OneLiton Keyboard</string>
     <string name="ime_label">OneLiton Keyboard</string>
     <string name="ime_subtype_label">English</string>
+    <string name="ime_subtype_bangla">বাংলা</string>
 </resources>

@@ -1,7 +1,10 @@
 name: keyboard
 description: "OneLiton Keyboard - a system-wide Android keyboard (IME) shipped as a Flutter app with a native Kotlin InputMethodService."
 publish_to: "none"
-version: 1.0.0+1
+# versionName matches the GitHub Release tag; versionCode bumps per release.
+# 2026.11.30+3 is the same CalVer day as +2 (the Aero keyboard redesign), so it
+# releases under the tag 2026.11.30-aero with a bumped versionCode.
+version: 2026.11.30+3
 
 # Toolchain compatibility (verified 2026-08-29, see README "Toolchain
 # compatibility" and scripts/check_toolchain.sh):

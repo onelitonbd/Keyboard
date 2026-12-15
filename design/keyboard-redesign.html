@@ -1,0 +1,2012 @@
+<!DOCTYPE html>
+<html lang="bn">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>OneLiton Keyboard — redesign lab · মোবাইল কীবোর্ড ডিজাইন</title>
+<style>
+/* * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * *
+   OneLiton Keyboard — redesign lab
+   One file, no network, no build step. Five redesigns + the current build for
+   comparison. Every design shares the same key map, rows and behaviour as the
+   real IME (KeyboardLayout.kt / KeyboardService.kt), so what you pick here is
+   what gets ported: radius, gap, elevation and shape all map onto Palette.kt
+   and KeyView.kt tokens.
+ * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
+
+/* ---------- page scaffolding ---------- */
+*, *::before, *::after { box-sizing: border-box; }
+html, body { height: 100%; }
+body {
+  margin: 0;
+  font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
+        "Noto Sans Bengali", "Hind Siliguri", system-ui, sans-serif;
+  background: #0e1014;
+  color: #e7eaf0;
+  -webkit-font-smoothing: antialiased;
+  display: flex;
+  flex-direction: column;
+  min-height: 100%;
+}
+.lab-head {
+  padding: 18px 22px 14px;
+  border-bottom: 1px solid #1e222a;
+  display: flex;
+  gap: 18px;
+  align-items: flex-end;
+  flex-wrap: wrap;
+}
+.lab-head h1 { margin: 0; font-size: 17px; letter-spacing: .2px; }
+.lab-head h1 span { color: #8b93a5; font-weight: 500; }
+.lab-head .lede { margin: 0; color: #98a1b3; font-size: 12.5px; max-width: 62ch; }
+.lab-body {
+  flex: 1;
+  display: grid;
+  grid-template-columns: minmax(280px, 340px) 1fr;
+  gap: 20px;
+  padding: 20px 22px 34px;
+  align-items: start;
+}
+@media (max-width: 1040px) {
+  .lab-body { grid-template-columns: 1fr; }
+}
+
+/* ---------- design picker ---------- */
+.picker { display: flex; flex-direction: column; gap: 8px; }
+.opt {
+  display: block;
+  width: 100%;
+  text-align: left;
+  border: 1px solid #232935;
+  background: #14171d;
+  color: inherit;
+  border-radius: 14px;
+  padding: 11px 13px 12px;
+  cursor: pointer;
+  transition: border-color .16s, background .16s, transform .16s;
+  font: inherit;
+}
+.opt:hover { border-color: #39415288; }
+.opt[aria-pressed="true"] {
+  border-color: #5b8cff;
+  background: #171c26;
+  transform: translateX(2px);
+}
+.opt .top { display: flex; align-items: baseline; gap: 8px; }
+.opt .idx {
+  font: 600 10px/1 ui-monospace, SFMono-Regular, Menlo, monospace;
+ color: #6d778c; letter-spacing: .6px;
+}
+.opt .name { font-weight: 650; font-size: 14px; }
+.opt .sw { margin-left: auto; display: flex; gap: 3px; }
+.opt .sw i { width: 13px; height: 13px; border-radius: 4px; display: block; border: 1px solid #ffffff22; }
+.opt p { margin: 5px 0 0; color: #99a3b6; font-size: 12px; }
+.opt .tags { margin-top: 8px; display: flex; flex-wrap: wrap; gap: 4px; }
+.opt .tags b {
+  font: 500 10.5px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace;
+  background: #1d2331; color: #a9b6cf; padding: 1px 6px; border-radius: 6px; font-weight: 500;
+}
+.opt .spec {
+  margin-top: 9px; padding-top: 9px; border-top: 1px dashed #232a37;
+  color: #8d97ab; font-size: 11.5px;
+}
+.opt[aria-pressed="true"] .spec { color: #a8b4ca; }
+
+/* ---------- stage ---------- */
+.stage-wrap { display: flex; flex-direction: column; gap: 14px; align-items: center; }
+.stage-bar {
+  display: flex; gap: 8px; align-items: center; flex-wrap: wrap;
+  justify-content: center; width: 100%;
+}
+.seg {
+  display: inline-flex; background: #14171d; border: 1px solid #232935;
+  border-radius: 11px; padding: 3px; gap: 2px;
+}
+.seg button {
+  border: 0; background: transparent; color: #9aa4b8; font: inherit; font-size: 12px;
+  padding: 5px 11px; border-radius: 8px; cursor: pointer;
+}
+.seg button[aria-pressed="true"] { background: #262e3e; color: #eef2fa; }
+.hint { color: #77839a; font-size: 11.5px; text-align: center; max-width: 70ch; }
+.hint kbd {
+  font: 500 11px/1 ui-monospace, monospace; background: #1b2130; color: #b9c4d8;
+  border: 1px solid #2a3245; border-bottom-width: 2px; padding: 2px 5px; border-radius: 5px;
+}
+.stage {
+  padding: 26px 10px 34px;
+  display: flex; justify-content: center; width: 100%;
+  background:
+    radial-gradient(90% 60% at 50% 0%, #1a1f2b 0%, #0e1014 60%) fixed;
+}
+
+/* ---------- phone ---------- */
+.phone {
+  --bezel: 10px;
+  width: var(--pw, 412px);
+  height: var(--ph, 880px);
+  max-height: 88vh;
+  border-radius: 46px;
+  padding: var(--bezel);
+  background: linear-gradient(160deg, #2b3140, #12151c 55%, #232935);
+  box-shadow: 0 40px 80px -28px #000c, 0 0 0 1px #ffffff12 inset;
+  transition: width .28s cubic-bezier(.2,.8,.2,1), height .28s cubic-bezier(.2,.8,.2,1);
+  display: flex;
+}
+.wall {
+  position: absolute; inset: 0; z-index: 0; pointer-events: none;
+  background:
+    radial-gradient(60% 34% at 14% 96%, #7aa2ff55 0%, transparent 70%),
+    radial-gradient(52% 30% at 86% 92%, #ff9a6b44 0%, transparent 72%),
+    radial-gradient(44% 26% at 50% 100%, #5ad0b033 0%, transparent 70%);
+  filter: blur(1px);
+}
+.screen > * { position: relative; z-index: 1; }
+.screen {
+  flex: 1;
+  border-radius: 36px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  background: var(--app-bg, #f3f4f7);
+  position: relative;
+  min-height: 0;
+}
+.statusbar {
+  height: 30px; flex: none;
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 0 18px; font-size: 11.5px; font-weight: 600; letter-spacing: .3px;
+  color: var(--app-fg, #1a1d24);
+  background: var(--app-bar, #ffffff);
+}
+.statusbar .dots { display: flex; gap: 3px; align-items: center; }
+.statusbar .dots i { width: 4px; height: 4px; border-radius: 50%; background: currentColor; opacity: .55; }
+
+/* ---------- the "app" the keyboard lives in ---------- */
+.chat {
+  flex: 1; min-height: 0; overflow: hidden;
+  padding: 12px 14px 6px;
+  display: flex; flex-direction: column; gap: 9px;
+  background: var(--app-bg, #f3f4f7);
+}
+.bubble {
+  max-width: 78%;
+  padding: 8px 12px;
+  border-radius: var(--bubble-r, 16px);
+  font-size: 13.5px;
+  line-height: 1.45;
+  color: var(--app-fg, #1a1d24);
+  background: var(--bubble-bg, #ffffff);
+  box-shadow: var(--bubble-shadow, 0 1px 2px #0000000d);
+}
+.bubble.me {
+  align-self: flex-end;
+  background: var(--bubble-me-bg, #d9e6ff);
+  color: var(--bubble-me-fg, #10305f);
+}
+.bubble .t { display: block; font-size: 10px; opacity: .5; margin-top: 3px; }
+.compose {
+  flex: none;
+  padding: 8px 12px 10px;
+  background: var(--app-field-bg, #ffffff);
+  border-top: var(--app-field-line, 1px solid #e3e6ec);
+  display: flex; gap: 8px; align-items: flex-end;
+}
+.compose .field {
+  flex: 1; min-height: 38px;
+  border-radius: var(--field-r, 12px);
+  background: var(--app-input-bg, #f2f4f8);
+  border: var(--app-input-line, 1px solid #e6e9ef);
+  padding: 9px 12px;
+  font: inherit; font-size: 13.5px;
+  color: var(--app-fg, #1a1d24);
+  outline: none;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.compose .field:empty::before { content: attr(data-ph); color: var(--app-dim, #9aa2b1); }
+.compose .field .comp {
+  text-decoration: var(--comp-line, underline dotted #5b8cff);
+  text-underline-offset: 3px;
+}
+.compose .send {
+  flex: none; width: 38px; height: 38px; border-radius: 50%;
+  border: 0; background: var(--accent, #356ae6); color: var(--accent-fg, #fff);
+  font-size: 16px; cursor: pointer; display: grid; place-items: center;
+}
+
+/* =======================================================================
+   THE KEYBOARD — geometry driven by variables so each design can change
+   shape, gaps, elevation and motion, not just colour.
+   ======================================================================= */
+.kb {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  background: var(--kb-bg);
+  padding: var(--kb-pad);
+  padding-bottom: calc(var(--kb-pad-b, 8px) + 14px);
+  border-top: var(--kb-hairline);
+  box-shadow: var(--kb-elev);
+  position: relative;
+  font-family: var(--font);
+  transition: background .2s;
+}
+.kb::before {
+  /* optional top light-strip / blur layer hooks */
+  content: "";
+  position: absolute; inset: 0;
+  border-radius: var(--kb-shell-radius);
+  background: var(--kb-sheen);
+  pointer-events: none;
+}
+.kb .toolbar {
+  height: var(--tool-h);
+  flex: none;
+  display: flex; align-items: center; gap: var(--tool-gap);
+  padding: 0 var(--tool-pad);
+  margin-bottom: var(--tool-gap-y);
+  background: var(--tool-bg);
+  border-radius: var(--tool-radius);
+  position: relative;
+}
+.kb .toolbar .tstat {
+  flex: 1; min-width: 0;
+  font: var(--tool-fs) var(--font);
+  color: var(--tool-fg);
+  letter-spacing: var(--tool-track);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.kb .toolbar .tstat b { color: var(--tool-fg-strong); font-weight: 600; }
+.kb .tbtn {
+  flex: none;
+  width: var(--tool-btn); height: var(--tool-btn);
+  border: 0; border-radius: var(--tool-btn-r);
+  background: transparent; color: var(--tool-icon);
+  display: grid; place-items: center; cursor: pointer;
+  font-size: 15px;
+}
+.kb .tbtn:active { background: var(--tool-btn-press); }
+.kb .tbtn.hot { color: var(--accent); }
+.kb .tbtn .rec {
+  width: 9px; height: 9px; border-radius: 50%; background: var(--accent);
+  box-shadow: 0 0 0 0 var(--accent);
+  animation: pulse 1.4s infinite;
+}
+@keyframes pulse {
+  0% { box-shadow: 0 0 0 0 #5b8cff8c; }
+  70% { box-shadow: 0 0 0 8px transparent; }
+  100% { box-shadow: 0 0 0 0 transparent; }
+}
+
+/* candidate / suggestion strip */
+.kb .cands {
+  flex: none;
+  display: flex; align-items: center; gap: var(--cand-gap);
+  height: var(--cand-h);
+  padding: 0 var(--cand-pad);
+  margin-bottom: var(--cand-gap-y);
+  overflow-x: auto; scrollbar-width: none;
+}
+.kb .cands::-webkit-scrollbar { display: none; }
+.kb .cand {
+  flex: none;
+  border: var(--cand-border);
+  background: var(--cand-bg);
+  color: var(--cand-fg);
+  font: var(--cand-fs) var(--font);
+  padding: var(--cand-pad-y) var(--cand-pad-x);
+  border-radius: var(--cand-r);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.kb .cand.act { background: var(--cand-active-bg); color: var(--cand-active-fg); font-weight: 600; }
+.kb .cand.sep { width: 1px; padding: 0; background: var(--cand-sep); border: 0; }
+.kb .cand.x { color: var(--cand-fg); opacity: .6; }
+
+/* rows */
+.kb .row {
+  display: flex;
+  gap: var(--row-gap);
+  height: var(--row-h);
+  margin-bottom: var(--row-space);
+  position: relative;
+}
+.kb .row:last-of-type { margin-bottom: 0; }
+.kb .row.bottom { height: var(--bottom-h); }
+.kb .row.island {
+  background: var(--island-bg);
+  border-radius: var(--island-r);
+  padding: var(--island-pad);
+  height: calc(var(--row-h) + var(--island-pad) * 2);
+  box-shadow: var(--island-shadow);
+}
+
+/* keys */
+.key {
+  flex: var(--w, 1) 1 0;
+  min-width: 0;
+  position: relative;
+  border: var(--key-border);
+  border-radius: var(--radius);
+  background: var(--key-bg);
+  color: var(--key-fg);
+  font: var(--key-weight) var(--key-fs)/1 var(--font);
+  letter-spacing: var(--key-track);
+  display: grid;
+  place-items: center;
+  padding: 0;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  user-select: none;
+  box-shadow: var(--key-shadow);
+  transition: transform .09s var(--ease), background .12s var(--ease), box-shadow .12s var(--ease);
+  transform: translate3d(0,0,0);
+  touch-action: manipulation;
+}
+.key.fn {
+  background: var(--fn-bg);
+  color: var(--fn-fg);
+  font-size: var(--fn-fs);
+  border-radius: var(--radius-fn);
+}
+.key.wide { border-radius: var(--radius-fn); }
+.key.space {
+  background: var(--space-bg);
+  color: var(--space-fg);
+  border-radius: var(--space-r);
+  font-size: var(--space-fs);
+  letter-spacing: .6px;
+}
+.key.accent {
+  background: var(--accent);
+  color: var(--accent-fg);
+  border-radius: var(--radius-fn);
+}
+.key.on {                      /* active toggle: shift on, symbols alt page */
+  background: var(--key-on-bg);
+  color: var(--key-on-fg);
+}
+.key:active, .key.down {
+  background: var(--key-press-bg);
+  transform: translateY(var(--travel)) scale(var(--press));
+  box-shadow: var(--key-press-shadow);
+}
+.key.fn:active, .key.fn.down { background: var(--fn-press-bg); }
+.key.accent:active, .key.accent.down { background: var(--accent-press); }
+.key.down::after {             /* touch ripple / glow hook */
+  content: "";
+  position: absolute; inset: 0;
+  border-radius: inherit;
+  box-shadow: var(--press-glow);
+  pointer-events: none;
+}
+.key .sup {
+  position: absolute;
+  top: var(--sup-t); right: var(--sup-r);
+  font: 500 var(--sup-fs)/1 var(--font);
+  color: var(--sup-fg);
+  letter-spacing: 0;
+}
+.key .sub {
+  position: absolute;
+  bottom: var(--sub-b); left: 50%; transform: translateX(-50%);
+  font: 400 9px/1 var(--font);
+  color: var(--sup-fg);
+  opacity: .8;
+}
+.key .lbl { display: block; }
+
+/* key pop preview (iOS-style magnifier over the pressed key) */
+.pop {
+  position: absolute;
+  z-index: 20;
+  min-width: 46px;
+  padding: 8px 12px 7px;
+  border-radius: var(--pop-r);
+  background: var(--pop-bg);
+  color: var(--pop-fg);
+  font: 600 20px/1 var(--font);
+  display: grid; place-items: center;
+  box-shadow: var(--pop-shadow);
+  pointer-events: none;
+  transform: translate(-50%, -100%) scale(.86);
+  opacity: 0;
+  transition: transform .11s var(--ease), opacity .11s var(--ease);
+}
+.pop.show { opacity: 1; transform: translate(-50%, -100%) scale(1); }
+.kb[data-pop="0"] .pop { display: none; }
+.kb[data-pop="1"] .pop { display: grid; }
+
+/* thumb-zone shading + reduced-motion friendliness */
+.kb[data-thumb="1"]::after {
+  content: "";
+  position: absolute; inset: auto 0 0 0; height: calc(var(--bottom-h) + var(--row-h));
+  background: var(--thumb-shade);
+  pointer-events: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .key, .pop { transition: none; }
+}
+
+/* ---------- per-design notes panel under the phone ---------- */
+.notes {
+  width: min(560px, 100%);
+  border: 1px solid #232935;
+  background: #12151b;
+  border-radius: 14px;
+  padding: 13px 15px 15px;
+  color: #9aa5b9;
+  font-size: 12.3px;
+}
+.notes h3 { margin: 0 0 6px; font-size: 13px; color: #e8edf6; }
+.notes h3 em { font-style: normal; color: #7f8ba3; font-weight: 500; }
+.notes ul { margin: 6px 0 0; padding-left: 17px; }
+.notes li { margin: 3px 0; }
+.notes .row2 { margin-top: 10px; display: flex; gap: 8px; flex-wrap: wrap; }
+.notes .row2 code {
+  font: 500 11px/1.7 ui-monospace, monospace;
+  background: #1b2130; color: #b7c3d9; padding: 2px 7px; border-radius: 6px;
+}
+.notes .good { color: #7fd39a; }
+.notes .warn { color: #e7c17a; }
+
+/* =============== DESIGN 0 · CURRENT (baseline, for comparison) =============== */
+.kb[data-design="current"] {
+  --font: -apple-system, "Segoe UI", Roboto, "Noto Sans Bengali", sans-serif;
+  --kb-bg: #eef1f5;
+  --kb-pad: 2px;
+  --kb-pad-b: 2px;
+  --kb-hairline: 1px solid #dfe4ec;
+  --kb-elev: none;
+  --kb-sheen: none;
+  --kb-shell-radius: 0;
+  --row-gap: 4px;
+  --row-space: 4px;
+  --row-h: 54px;
+  --bottom-h: 58px;
+  --radius: 6px;
+  --radius-fn: 6px;
+  --space-r: 6px;
+  --key-border: 1px solid #d8dee7;
+  --key-bg: #ffffff;
+  --key-fg: #18202b;
+  --key-press-bg: #d7dee8;
+  --key-shadow: none;
+  --key-press-shadow: none;
+  --key-weight: 500;
+  --key-fs: 21px;
+  --key-track: 0px;
+  --fn-bg: #dde4ee;
+  --fn-fg: #2a3340;
+  --fn-fs: 13px;
+  --fn-press-bg: #c7d2e2;
+  --key-on-bg: #b9cde9;
+  --key-on-fg: #12233d;
+  --space-bg: #ffffff;
+  --space-fg: #4a5464;
+  --space-fs: 13px;
+  --accent: #356ae6;
+  --accent-fg: #ffffff;
+  --accent-press: #2857c4;
+  --travel: 1px;
+  --press: .99;
+  --press-glow: none;
+  --ease: ease-out;
+  --sup-t: 4px; --sup-r: 5px; --sup-fs: 10px; --sup-fg: #5a6675;
+  --sub-b: 4px;
+  --tool-h: 44px;
+  --tool-bg: #e3e8f0;
+  --tool-radius: 0;
+  --tool-pad: 2px;
+  --tool-gap: 2px;
+  --tool-gap-y: 4px;
+  --tool-fs: 11.5px;
+  --tool-track: .2px;
+  --tool-fg: #5a6675;
+  --tool-fg-strong: #18202b;
+  --tool-icon: #4a5464;
+  --tool-btn: 34px;
+  --tool-btn-r: 6px;
+  --tool-btn-press: #cfd7e4;
+  --cand-h: 34px;
+  --cand-gap: 4px;
+  --cand-pad: 4px;
+  --cand-gap-y: 2px;
+  --cand-bg: transparent;
+  --cand-border: 0;
+  --cand-fg: #3b4757;
+  --cand-fs: 13px;
+  --cand-r: 4px;
+  --cand-pad-x: 9px;
+  --cand-pad-y: 5px;
+  --cand-active-bg: #d7e2f5;
+  --cand-active-fg: #12233d;
+  --cand-sep: #d3dae6;
+  --island-bg: transparent;
+  --island-r: 0;
+  --island-pad: 0;
+  --island-shadow: none;
+  --pop-bg: #ffffff;
+  --pop-fg: #18202b;
+  --pop-r: 6px;
+  --pop-shadow: 0 3px 10px #0002;
+  --thumb-shade: none;
+  --app-bg: #f3f4f7; --app-fg: #1a1d24; --app-bar: #fff;
+  --app-field-bg: #fff; --app-input-bg: #f2f4f8; --app-input-line: 1px solid #e6e9ef;
+  --app-field-line: 1px solid #e3e6ec; --field-r: 12px; --bubble-r: 16px;
+  --bubble-bg: #fff; --bubble-me-bg: #d9e6ff; --bubble-me-fg: #10305f;
+  --bubble-shadow: 0 1px 2px #0000000d; --app-dim: #9aa2b1;
+}
+.kb[data-design="current"][data-dark="1"] {
+  --kb-bg: #11151c;
+  --kb-hairline: 1px solid #1c232e;
+  --key-bg: #232a35;
+  --key-fg: #f2f5f9;
+  --key-border: 1px solid #343e4d;
+  --key-press-bg: #364152;
+  --fn-bg: #303a49;
+  --fn-fg: #dbe3ee;
+  --fn-press-bg: #46556c;
+  --key-on-bg: #4f7be8;
+  --key-on-fg: #fff;
+  --space-bg: #232a35;
+  --space-fg: #a8b3c2;
+  --tool-bg: #171d26;
+  --tool-fg: #8f9bb0;
+  --tool-fg-strong: #eef2f8;
+  --tool-icon: #b6c1d3;
+  --tool-btn-press: #2a3341;
+  --cand-fg: #c3cddd;
+  --cand-active-bg: #2b374a;
+  --cand-active-fg: #eaf1ff;
+  --cand-sep: #2b3441;
+  --pop-bg: #2a3340; --pop-fg: #fff;
+  --sup-fg: #a8b3c2;
+  --app-bg: #14171d; --app-fg: #e7eaf0; --app-bar: #1a1e26;
+  --app-field-bg: #1a1e26; --app-input-bg: #232833; --app-input-line: 1px solid #2c3240;
+  --app-field-line: 1px solid #262c37; --bubble-bg: #21262f;
+  --bubble-me-bg: #24344f; --bubble-me-fg: #d7e6ff; --bubble-shadow: none; --app-dim: #7d879a;
+}
+
+/* =============== DESIGN 1 · AERO (liquid glass) =============== */
+.kb[data-design="aero"] {
+  --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI",
+          "Noto Sans Bengali", sans-serif;
+  --kb-bg: rgba(248,250,253,.72);
+  --kb-pad: 7px;
+  --kb-pad-b: 7px;
+  --kb-hairline: none;
+  --kb-elev: 0 -18px 40px -26px #14203a55;
+  --kb-sheen: linear-gradient(180deg, #ffffffb8, #ffffff00 34%);
+  --kb-shell-radius: 26px 26px 0 0;
+  --row-gap: 6px;
+  --row-space: 6px;
+  --row-h: 58px;
+  --bottom-h: 60px;
+  --radius: 13px;
+  --radius-fn: 15px;
+  --space-r: 18px;
+  --key-border: none;
+  --key-bg: rgba(255,255,255,.86);
+  --key-fg: #101623;
+  --key-press-bg: #dce3ee;
+  --key-shadow: 0 1px 0 #0b1a33b0, 0 6px 14px -8px #14203a80, inset 0 1px 0 #ffffffd9;
+  --key-press-shadow: 0 1px 0 #0b1a3340, inset 0 1px 0 #ffffff70;
+  --key-weight: 500;
+  --key-fs: 23px;
+  --key-track: 0px;
+  --fn-bg: rgba(232,237,246,.9);
+  --fn-fg: #33415a;
+  --fn-fs: 13.5px;
+  --fn-press-bg: #c4cee0;
+  --key-on-bg: #12203a;
+  --key-on-fg: #ffffff;
+  --space-bg: rgba(255,255,255,.86);
+  --space-fg: #64748b;
+  --space-fs: 12.5px;
+  --accent: #0a84ff;
+  --accent-fg: #ffffff;
+  --accent-press: #006ad6;
+  --travel: 1px;
+  --press: .955;
+  --press-glow: none;
+  --ease: cubic-bezier(.2,.9,.2,1);
+  --sup-t: 6px; --sup-r: 7px; --sup-fs: 9.5px; --sup-fg: #8a97ac;
+  --sub-b: 6px;
+  --tool-h: 40px;
+  --tool-bg: transparent;
+  --tool-radius: 0;
+  --tool-pad: 4px;
+  --tool-gap: 4px;
+  --tool-gap-y: 2px;
+  --tool-fs: 12px;
+  --tool-track: .1px;
+  --tool-fg: #6c7a90;
+  --tool-fg-strong: #101623;
+  --tool-icon: #3d4c66;
+  --tool-btn: 34px;
+  --tool-btn-r: 50%;
+  --tool-btn-press: #ffffffcc;
+  --cand-h: 40px;
+  --cand-gap: 6px;
+  --cand-pad: 8px;
+  --cand-gap-y: 4px;
+  --cand-bg: transparent;
+  --cand-border: none;
+ --cand-fg: #2b3a52;
+  --cand-fs: 14px;
+  --cand-r: 999px;
+  --cand-pad-x: 13px;
+  --cand-pad-y: 7px;
+  --cand-active-bg: #10162308;
+  --cand-active-fg: #0b1526;
+  --cand-sep: #10162322;
+  --island-bg: transparent;
+  --island-r: 0; --island-pad: 0; --island-shadow: none;
+  --pop-bg: rgba(255,255,255,.97);
+  --pop-fg: #101623;
+  --pop-r: 14px;
+  --pop-shadow: 0 10px 26px -8px #14203a80, 0 0 0 1px #ffffff9e;
+  --thumb-shade: linear-gradient(180deg, transparent, #3b5a8612);
+  --app-bg: #f6f7fb; --app-fg: #101623; --app-bar: #ffffffd9;
+  --app-field-bg: #ffffff; --app-input-bg: #eef1f7; --app-input-line: 1px solid #e3e8f1;
+  --app-field-line: 1px solid #e8ebf2; --field-r: 19px; --bubble-r: 19px;
+  --bubble-bg: #ffffff; --bubble-me-bg: #d6e6ff; --bubble-me-fg: #0b2c58;
+  --bubble-shadow: 0 1px 2px #14203a14; --app-dim: #98a2b3;
+}
+.kb[data-design="aero"][data-dark="1"] {
+  --kb-bg: rgba(18,22,30,.78);
+  --kb-sheen: linear-gradient(180deg, #ffffff12, #ffffff00 30%);
+  --key-bg: rgba(44,52,66,.85);
+  --key-fg: #f4f7fb;
+  --key-press-bg: #61708a;
+  --key-shadow: 0 1px 0 #00000088, inset 0 1px 0 #ffffff1a;
+  --key-press-shadow: inset 0 1px 0 #ffffff10;
+  --fn-bg: rgba(58,68,84,.8);
+  --fn-fg: #cdd8e8;
+  --fn-press-bg: #7385a0;
+  --key-on-bg: #e9eff9;
+  --key-on-fg: #0e1622;
+  --space-bg: rgba(44,52,66,.85);
+  --space-fg: #98a5bb;
+  --tool-fg: #8f9cb2;
+  --tool-fg-strong: #eef3fa;
+  --tool-icon: #c3cfe0;
+  --tool-btn-press: #ffffff18;
+  --cand-fg: #c6d1e2;
+  --cand-active-bg: #ffffff14;
+  --cand-active-fg: #f4f8ff;
+  --cand-sep: #ffffff26;
+  --pop-bg: #2b3446;
+  --pop-fg: #fff;
+  --pop-shadow: 0 12px 26px -10px #000c, 0 0 0 1px #ffffff14;
+  --sup-fg: #8d9ab0;
+  --thumb-shade: linear-gradient(180deg, transparent, #ffffff08);
+  --app-bg: #0f1218; --app-fg: #e7eaf0; --app-bar: #171b22;
+  --app-field-bg: #171b22; --app-input-bg: #21262f;
+  --app-input-line: 1px solid #2b3441;
+  --app-field-line: 1px solid #222833; --bubble-bg: #20252e; --bubble-me-bg: #24406b;
+  --bubble-me-fg: #dceaff; --bubble-shadow: none; --app-dim: #7b8598;
+}
+
+/* =============== DESIGN 2 · TONAL (Material You) =============== */
+.kb[data-design="tonal"] {
+  --font: Roboto, "Google Sans Text", -apple-system, "Segoe UI",
+          "Noto Sans Bengali", sans-serif;
+  --kb-bg: #ece6f2;
+  --kb-pad: 8px;
+  --kb-pad-b: 8px;
+  --kb-hairline: none;
+  --kb-elev: none;
+  --kb-sheen: none;
+  --kb-shell-radius: 24px 24px 0 0;
+  --row-gap: 6px;
+  --row-space: 6px;
+  --row-h: 56px;
+  --bottom-h: 58px;
+  --radius: 10px;
+  --radius-fn: 14px;
+  --space-r: 999px;
+  --key-border: none;
+  --key-bg: #ffffff;
+  --key-fg: #1d1b20;
+  --key-press-bg: #e0d8ea;
+  --key-shadow: 0 1px 2px #0000000f, 0 0 0 .5px #00000008;
+  --key-press-shadow: none;
+  --key-weight: 500;
+  --key-fs: 22px;
+  --key-track: .1px;
+  --fn-bg: #ded6e9;
+  --fn-fg: #48434f;
+  --fn-fs: 13px;
+  --fn-press-bg: #cbc2d8;
+  --key-on-bg: #6750a4;
+  --key-on-fg: #ffffff;
+  --space-bg: #ffffff;
+  --space-fg: #6b6875;
+  --space-fs: 12px;
+  --accent: #6750a4;
+  --accent-fg: #ffffff;
+  --accent-press: #7b64b8;
+  --travel: 0px;
+  --press: .97;
+  --press-glow: none;
+  --ease: cubic-bezier(.2,0,0,1);
+  --sup-t: 5px; --sup-r: 6px; --sup-fs: 9.5px; --sup-fg: #7a7484;
+  --sub-b: 5px;
+  --tool-h: 42px;
+  --tool-bg: #e4ddec;
+  --tool-radius: 999px;
+  --tool-pad: 6px;
+  --tool-gap: 2px;
+  --tool-gap-y: 6px;
+  --tool-fs: 12px;
+  --tool-track: .2px;
+  --tool-fg: #635f6b;
+  --tool-fg-strong: #1d1b20;
+  --tool-icon: #4a4553;
+  --tool-btn: 36px;
+  --tool-btn-r: 999px;
+  --tool-btn-press: #d3cadd;
+  --cand-h: 42px;
+  --cand-gap: 6px;
+  --cand-pad: 8px;
+  --cand-gap-y: 2px;
+  --cand-bg: transparent;
+  --cand-border: none;
+  --cand-fg: #46434e;
+  --cand-fs: 14px;
+  --cand-r: 999px;
+  --cand-pad-x: 14px;
+  --cand-pad-y: 7px;
+  --cand-active-bg: #d6ccE6;
+  --cand-active-fg: #221c2e;
+  --cand-sep: #cbc3d5;
+  --island-bg: transparent;
+  --island-r: 0; --island-pad: 0; --island-shadow: none;
+  --pop-bg: #f6f1fb;
+  --pop-fg: #1d1b20;
+  --pop-r: 12px;
+  --pop-shadow: 0 6px 18px -6px #1d1b2040;
+  --thumb-shade: none;
+  --app-bg: #fdf8ff; --app-fg: #1d1b20; --app-bar: #f4edfa;
+  --app-field-bg: #f7f2fb; --app-input-bg: #efe8f6; --app-input-line: 1px solid #e0d8ea;
+  --app-field-line: 1px solid #e6def0; --field-r: 14px; --bubble-r: 18px;
+  --bubble-bg: #f3ecf9; --bubble-me-bg: #e6dbf8; --bubble-me-fg: #2a1d46;
+  --bubble-shadow: none; --app-dim: #8b8694;
+}
+.kb[data-design="tonal"][data-dark="1"] {
+  --kb-bg: #17131e;
+  --key-bg: #2b2733;
+  --key-fg: #e8e0f0;
+  --key-press-bg: #46414f;
+  --key-shadow: none;
+  --fn-bg: #3a3444;
+  --fn-fg: #ccc4d6;
+  --fn-press-bg: #4d4758;
+  --key-on-bg: #d0bcff;
+  --key-on-fg: #381e72;
+  --space-bg: #2b2733;
+  --space-fg: #b6aec0;
+  --accent: #d0bcff;
+  --accent-fg: #381e72;
+  --accent-press: #bfa6f5;
+  --tool-bg: #221e2b;
+  --tool-fg: #b5adbe;
+  --tool-fg-strong: #efe7f7;
+  --tool-icon: #d5cbe2;
+  --tool-btn-press: #37313f;
+  --cand-fg: #cfc7d9;
+  --cand-active-bg: #3d3649;
+  --cand-active-fg: #f6efff;
+  --cand-sep: #413b4c;
+  --pop-bg: #3d3649; --pop-fg: #f6efff;
+  --sup-fg: #a99fba;
+  --app-bg: #14101a; --app-fg: #e8e0f0; --app-bar: #1d1926;
+  --app-field-bg: #1d1926; --app-input-bg: #26212f; --app-input-line: 1px solid #342e3f;
+  --app-field-line: 1px solid #2a2534; --bubble-bg: #221e2b; --bubble-me-bg: #3b2f52;
+  --bubble-me-fg: #e9dcff; --app-dim: #8b8497;
+}
+
+/* =============== DESIGN 3 · INK (flat, quiet, editorial) =============== */
+.kb[data-design="ink"] {
+  --font: -apple-system, "Segoe UI", Roboto, "Helvetica Neue",
+          "Noto Sans Bengali", sans-serif;
+  --kb-bg: #fbfaf8;
+  --kb-pad: 10px 8px;
+  --kb-pad-b: 10px;
+  --kb-hairline: 1px solid #e6e2db;
+  --kb-elev: none;
+  --kb-sheen: none;
+  --kb-shell-radius: 0;
+  --row-gap: 4px;
+  --row-space: 8px;
+  --row-h: 58px;
+  --bottom-h: 58px;
+  --radius: 8px;
+  --radius-fn: 8px;
+  --space-r: 8px;
+  --key-border: none;
+  --key-bg: transparent;
+  --key-fg: #16150f;
+  --key-press-bg: #ece7dd;
+  --key-shadow: none;
+  --key-press-shadow: none;
+  --key-weight: 500;
+  --key-fs: 23px;
+  --key-track: .2px;
+  --fn-bg: transparent;
+  --fn-fg: #6d685c;
+  --fn-fs: 12px;
+  --fn-press-bg: #ece7dd;
+  --key-on-bg: #16150f;
+  --key-on-fg: #fbfaf8;
+  --space-bg: transparent;
+  --space-fg: #a8a398;
+  --space-fs: 11px;
+  --accent: #16150f;
+  --accent-fg: #fbfaf8;
+  --accent-press: #3b382e;
+  --travel: 0px;
+  --press: .98;
+  --press-glow: none;
+  --ease: ease-out;
+  --sup-t: 6px; --sup-r: 6px; --sup-fs: 9px; --sup-fg: #b0aa9d;
+  --sub-b: 5px;
+  --tool-h: 38px;
+  --tool-bg: transparent;
+  --tool-radius: 0;
+  --tool-pad: 4px;
+  --tool-gap: 6px;
+  --tool-gap-y: 4px;
+  --tool-fs: 11px;
+  --tool-track: 1.1px;
+  --tool-fg: #8d887c;
+  --tool-fg-strong: #16150f;
+  --tool-icon: #6d685c;
+  --tool-btn: 32px;
+  --tool-btn-r: 8px;
+  --tool-btn-press: #ece7dd;
+  --cand-h: 40px;
+  --cand-gap: 2px;
+  --cand-pad: 8px;
+  --cand-gap-y: 2px;
+  --cand-bg: transparent;
+  --cand-border: none;
+  --cand-fg: #6d685c;
+  --cand-fs: 15px;
+  --cand-r: 8px;
+  --cand-pad-x: 10px;
+  --cand-pad-y: 6px;
+  --cand-active-bg: transparent;
+  --cand-active-fg: #16150f;
+  --cand-sep: #ddd8ce;
+  --island-bg: transparent;
+  --island-r: 0; --island-pad: 0; --island-shadow: none;
+  --pop-bg: #16150f;
+  --pop-fg: #fbfaf8;
+  --pop-r: 8px;
+  --pop-shadow: none;
+  --thumb-shade: none;
+  --app-bg: #fbfaf8; --app-fg: #16150f; --app-bar: #fbfaf8;
+  --app-field-bg: #fbfaf8; --app-input-bg: #f3f0ea; --app-input-line: 1px solid #e6e2db;
+  --app-field-line: 1px solid #e6e2db; --field-r: 8px; --bubble-r: 10px;
+  --bubble-bg: #f3f0ea; --bubble-me-bg: #16150f; --bubble-me-fg: #fbfaf8;
+  --bubble-shadow: none; --app-dim: #a8a398;
+  --comp-line: underline solid #16150f;
+}
+.kb[data-design="ink"][data-dark="1"] {
+  --kb-bg: #0d0d0b;
+  --kb-hairline: 1px solid #201f1b;
+  --key-fg: #f3f1ea;
+  --key-press-bg: #232218;
+ --fn-fg: #8e8a7d;
+  --fn-press-bg: #232218;
+  --key-on-bg: #f3f1ea;
+  --key-on-fg: #0d0d0b;
+  --space-fg: #6f6b60;
+  --accent: #f3f1ea;
+  --accent-fg: #0d0d0b;
+  --accent-press: #d8d5cb;
+  --tool-fg: #7d786c;
+  --tool-fg-strong: #f3f1ea;
+ --tool-icon: #9d998c;
+  --tool-btn-press: #232218;
+  --cand-fg: #9d998c;
+  --cand-active-fg: #f3f1ea;
+  --cand-sep: #2a2924;
+  --pop-bg: #f3f1ea; --pop-fg: #0d0d0b;
+  --sup-fg: #6f6b60;
+  --app-bg: #0d0d0b; --app-fg: #f3f1ea; --app-bar: #131310;
+  --app-field-bg: #131310; --app-input-bg: #1b1b17; --app-input-line: 1px solid #26251f;
+  --app-field-line: 1px solid #201f1b; --bubble-bg: #1b1b17; --bubble-me-bg: #f3f1ea;
+  --bubble-me-fg: #0d0d0b; --app-dim: #6f6b60;
+}
+
+/* =============== DESIGN 4 · PILLOW (soft islands) =============== */
+.kb[data-design="pillow"] {
+  --font: -apple-system, "SF Pro Rounded", "Segoe UI", Roboto,
+          "Noto Sans Bengali", sans-serif;
+  --kb-bg: #f1ece6;
+  --kb-pad: 9px;
+  --kb-pad-b: 9px;
+  --kb-hairline: none;
+  --kb-elev: 0 -14px 34px -22px #4a3b2a55;
+  --kb-sheen: none;
+  --kb-shell-radius: 30px 30px 0 0;
+  --row-gap: 4px;
+  --row-space: 9px;
+  --row-h: 54px;
+  --bottom-h: 58px;
+  --radius: 14px;
+  --radius-fn: 999px;
+  --space-r: 999px;
+  --key-border: none;
+  --key-bg: #ffffff;
+  --key-fg: #2b2118;
+  --key-press-bg: #e9dcd0;
+  --key-shadow: 0 2px 0 #d9c9b9;
+  --key-press-shadow: 0 0 0 #d9c9b9;
+  --key-weight: 600;
+  --key-fs: 21px;
+  --key-track: 0px;
+  --fn-bg: transparent;
+  --fn-fg: #6c5b4b;
+  --fn-fs: 13px;
+  --fn-press-bg: #e6dbcf;
+  --key-on-bg: #ffffff;
+  --key-on-fg: #b4552c;
+  --space-bg: #ffffff;
+  --space-fg: #a08e7c;
+  --space-fs: 11.5px;
+  --accent: #d2622f;
+  --accent-fg: #fff7f2;
+  --accent-press: #b9552a;
+  --travel: 2px;
+  --press: .97;
+  --press-glow: none;
+  --ease: cubic-bezier(.34,1.56,.64,1);
+  --sup-t: 5px; --sup-r: 7px; --sup-fs: 9.5px; --sup-fg: #b09c88;
+  --sub-b: 5px;
+  --tool-h: 42px;
+  --tool-bg: transparent;
+  --tool-radius: 999px;
+  --tool-pad: 4px;
+  --tool-gap: 2px;
+  --tool-gap-y: 3px;
+  --tool-fs: 12px;
+  --tool-track: .1px;
+  --tool-fg: #8a7763;
+  --tool-fg-strong: #2b2118;
+  --tool-icon: #6c5b4b;
+  --tool-btn: 34px;
+  --tool-btn-r: 50%;
+  --tool-btn-press: #e3d8cc;
+  --cand-h: 42px;
+  --cand-gap: 6px;
+  --cand-pad: 8px;
+  --cand-gap-y: 3px;
+  --cand-bg: #ffffff;
+  --cand-border: none;
+  --cand-fg: #6c5b4b;
+  --cand-fs: 14px;
+  --cand-r: 999px;
+  --cand-pad-x: 13px;
+  --cand-pad-y: 7px;
+  --cand-active-bg: #2b2118;
+  --cand-active-fg: #fdf6ef;
+  --cand-sep: #d9c9b9;
+  --island-bg: #e6ddd1;
+  --island-r: 20px;
+  --island-pad: 4px;
+  --island-shadow: inset 0 1px 2px #bda89255;
+  --pop-bg: #ffffff;
+  --pop-fg: #2b2118;
+  --pop-r: 16px;
+  --pop-shadow: 0 8px 22px -10px #4a3b2a80, 0 2px 0 #d9c9b9;
+  --thumb-shade: none;
+  --app-bg: #f7f3ee; --app-fg: #2b2118; --app-bar: #fffdfa;
+  --app-field-bg: #fffdfa; --app-input-bg: #f0e9e0; --app-input-line: 1px solid #e6ddd1;
+  --app-field-line: 1px solid #ece4da; --field-r: 20px; --bubble-r: 20px;
+  --bubble-bg: #fffdfa; --bubble-me-bg: #f6dcc9; --bubble-me-fg: #6a3417;
+  --bubble-shadow: 0 1px 2px #4a3b2a12; --app-dim: #a08e7c;
+}
+.kb[data-design="pillow"][data-dark="1"] {
+  --kb-bg: #17150f;
+  --key-bg: #37322a;
+  --key-fg: #f4efe6;
+  --key-press-bg: #514a3f;
+  --key-shadow: 0 2px 0 #0b0a07;
+  --key-press-shadow: 0 0 0 #0b0a07;
+  --fn-fg: #c8bcab;
+  --fn-press-bg: #453e34;
+  --key-on-bg: #4a4133;
+  --key-on-fg: #ffcfa4;
+  --space-bg: #37322a;
+  --space-fg: #a2988a;
+  --accent: #e0763e;
+  --accent-fg: #1c120a;
+  --accent-press: #c9652f;
+  --tool-fg: #a2988a;
+  --tool-fg-strong: #f4efe6;
+  --tool-icon: #c8bcab;
+  --tool-btn-press: #35302a;
+  --cand-bg: #2a261f;
+  --cand-fg: #c8bcab;
+  --cand-active-bg: #f4efe6;
+  --cand-active-fg: #17150f;
+  --cand-sep: #3c3730;
+  --island-bg: #242019;
+  --island-shadow: inset 0 1px 2px #00000066;
+  --pop-bg: #453e34; --pop-fg: #fff;
+  --pop-shadow: 0 8px 22px -12px #000, 0 2px 0 #0b0a07;
+  --sup-fg: #9b9083;
+  --app-bg: #131109; --app-fg: #f4efe6; --app-bar: #1a1712;
+  --app-field-bg: #1a1712; --app-input-bg: #242019; --app-input-line: 1px solid #322c24;
+  --app-field-line: 1px solid #262218; --bubble-bg: #221e18;
+  --bubble-me-bg: #4b3220; --bubble-me-fg: #ffd9bd; --app-dim: #9b9083;
+}
+
+/* =============== DESIGN 5 · CARBON (precision, de-mechanised) =============== */
+.kb[data-design="carbon"] {
+  --font: "SF Pro Display", -apple-system, "Segoe UI Variable Text", Roboto,
+          "Noto Sans Bengali", sans-serif;
+  --kb-bg: #16181d;
+  --kb-pad: 8px;
+  --kb-pad-b: 8px;
+  --kb-hairline: 1px solid #23262e;
+  --kb-elev: 0 -20px 46px -30px #000;
+  --kb-sheen: linear-gradient(180deg, #ffffff0a, #ffffff00 26%);
+  --kb-shell-radius: 22px 22px 0 0;
+  --row-gap: 5px;
+  --row-space: 5px;
+  --row-h: 56px;
+  --bottom-h: 58px;
+  --radius: 11px;
+  --radius-fn: 11px;
+  --space-r: 11px;
+  --key-border: 1px solid #262a33;
+  --key-bg: linear-gradient(180deg, #22262e, #1b1f26);
+  --key-fg: #e8ecf4;
+  --key-press-bg: #3d4655;
+  --key-shadow: 0 1px 0 #0d0f13, inset 0 1px 0 #ffffff0e;
+  --key-press-shadow: inset 0 1px 0 #ffffff14;
+  --key-weight: 500;
+  --key-fs: 22px;
+  --key-track: .2px;
+  --fn-bg: #1c2027;
+  --fn-fg: #97a2b6;
+  --fn-fs: 12px;
+  --fn-press-bg: #333c4a;
+  --key-on-bg: #262e3d;
+  --key-on-fg: #eaf0fb;
+  --space-bg: #1c2027;
+  --space-fg: #7f8a9e;
+  --space-fs: 11px;
+  --accent: #5b8cff;
+  --accent-fg: #08111f;
+  --accent-press: #7ba2ff;
+  --travel: 1px;
+  --press: .965;
+  --press-glow: inset 0 0 0 1px #5b8cff66, 0 0 18px -4px #5b8cff55;
+  --ease: cubic-bezier(.2,.85,.25,1);
+  --sup-t: 5px; --sup-r: 6px; --sup-fs: 9px; --sup-fg: #6b7789;
+  --sub-b: 5px;
+  --tool-h: 42px;
+  --tool-bg: #1b1f26;
+  --tool-radius: 12px;
+  --tool-pad: 6px;
+  --tool-gap: 3px;
+  --tool-gap-y: 6px;
+  --tool-fs: 11.5px;
+  --tool-track: .35px;
+  --tool-fg: #7f8a9e;
+  --tool-fg-strong: #eaf0fb;
+  --tool-icon: #a7b3c7;
+  --tool-btn: 34px;
+  --tool-btn-r: 10px;
+  --tool-btn-press: #262c37;
+  --cand-h: 40px;
+  --cand-gap: 4px;
+  --cand-pad: 6px;
+  --cand-gap-y: 3px;
+  --cand-bg: #1c2027;
+  --cand-border: 1px solid #262a33;
+  --cand-fg: #b3bdce;
+  --cand-fs: 13.5px;
+  --cand-r: 9px;
+  --cand-pad-x: 11px;
+  --cand-pad-y: 6px;
+  --cand-active-bg: #2b3a56;
+  --cand-active-fg: #eaf2ff;
+  --cand-sep: #2a2f3a;
+  --island-bg: transparent;
+  --island-r: 0; --island-pad: 0; --island-shadow: none;
+  --pop-bg: #2b3140;
+  --pop-fg: #ffffff;
+  --pop-r: 11px;
+  --pop-shadow: 0 10px 24px -10px #000, 0 0 0 1px #5b8cff40;
+  --thumb-shade: linear-gradient(180deg, transparent, #5b8cff09);
+  --app-bg: #101216; --app-fg: #e7eaf0; --app-bar: #16181d;
+  --app-field-bg: #16181d; --app-input-bg: #1d2128; --app-input-line: 1px solid #262a33;
+  --app-field-line: 1px solid #1f232b; --field-r: 14px; --bubble-r: 16px;
+  --bubble-bg: #1a1d23; --bubble-me-bg: #253a63; --bubble-me-fg: #dbe8ff;
+  --bubble-shadow: none; --app-dim: #7c869a;
+}
+/* carbon is a dark-first design: its "light" mode stays matte graphite */
+.kb[data-design="carbon"][data-dark="0"] {
+  --kb-bg: #f2f3f6;
+  --kb-hairline: 1px solid #e2e5eb;
+  --kb-sheen: linear-gradient(180deg, #ffffffcc, #ffffff00 30%);
+  --key-bg: linear-gradient(180deg, #ffffff, #f7f8fb);
+  --key-fg: #14181f;
+  --key-border: 1px solid #e0e4eb;
+  --key-press-bg: #dfe4ee;
+  --key-shadow: 0 1px 0 #d3d8e2, inset 0 1px 0 #ffffff;
+  --fn-bg: #eaedf3;
+  --fn-fg: #5c6678;
+  --fn-press-bg: #d8dde8;
+  --key-on-bg: #dde6fb;
+  --key-on-fg: #12306b;
+  --space-bg: #ffffff;
+  --space-fg: #7a8496;
+  --accent: #2f6be0;
+  --accent-fg: #ffffff;
+  --accent-press: #4a80ea;
+  --press-glow: inset 0 0 0 1px #2f6be055, 0 0 16px -6px #2f6be055;
+  --tool-bg: #ffffff;
+  --tool-fg: #7a8496;
+  --tool-fg-strong: #14181f;
+  --tool-icon: #5c6678;
+  --tool-btn-press: #e6eaf2;
+  --cand-bg: #ffffff;
+  --cand-border: 1px solid #e0e4eb;
+  --cand-fg: #404a5c;
+  --cand-active-bg: #e3ecfb;
+  --cand-active-fg: #12306b;
+  --cand-sep: #e0e4eb;
+  --pop-bg: #ffffff; --pop-fg: #14181f;
+  --pop-shadow: 0 8px 22px -12px #14181f55, 0 0 0 1px #e0e4eb;
+  --sup-fg: #93a0b4;
+  --thumb-shade: linear-gradient(180deg, transparent, #2f6be008);
+  --app-bg: #fafbfc; --app-fg: #14181f; --app-bar: #ffffff;
+  --app-field-bg: #ffffff; --app-input-bg: #f1f3f7; --app-input-line: 1px solid #e4e8ef;
+  --app-field-line: 1px solid #e8ebf1; --bubble-bg: #ffffff; --bubble-me-bg: #dce8fc;
+  --bubble-me-fg: #10306b; --bubble-shadow: 0 1px 2px #14181f10; --app-dim: #93a0b4;
+}
+
+/* structural overrides that variables cannot express */
+.kb[data-design="pillow"] .cands { padding-inline: 2px; }
+.kb[data-design="ink"] .cands .cand.act { box-shadow: inset 0 -2px 0 var(--accent); }
+.kb[data-design="ink"] .key { border-radius: 8px; }
+.kb[data-design="aero"] .cands .cand, .kb[data-design="tonal"] .cands .cand { backdrop-filter: blur(0); }
+.kb[data-design="tonal"] .row .key:first-child:last-child { border-radius: 999px; }
+.kb[data-design="carbon"] .key { border-top-color: #ffffff12; }
+.kb[data-design="current"] .row { margin-bottom: 4px; }
+
+/* mini spec table shown under the notes */
+.tokens { width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 11.5px; }
+.tokens td { padding: 4px 6px; border-bottom: 1px solid #1e222a; color: #8d97ab; }
+.tokens td + td { color: #cfd8e8; font-family: ui-monospace, monospace; text-align: right; }
+.tokens tr:last-child td { border-bottom: 0; }
+</style>
+</head>
+<body>
+<header class="lab-head">
+  <h1>OneLiton Keyboard · <span>রি-ডিজাইন ল্যাব</span></h1>
+  <p class="lede">মোবাইলে কীবোর্ডটা কেমন দেখাবে — ৫টা ডিজাইন, একই কী-ম্যাপ ও
+    page, গ্লোব ভাষা বদল, স্ট্রিপে AI chain স্ট্যাটাস)। কীবোর্ডে আসলে টাইপ করা
+    যায়: মাউস/আঙুল/কীবোর্ড সবই চলে।</p>
+</header>
+
+<div class="lab-body">
+  <nav class="picker" id="picker" aria-label="ডিজাইন বাছাই"></nav>
+
+  <div class="stage-wrap">
+    <div class="stage-bar">
+      <div class="seg" id="seg-screen" role="group" aria-label="ফোনের সাইজ">
+        <button data-w="412" data-h="880" aria-pressed="true">Pixel · 412</button>
+        <button data-w="360" data-h="800">ছোট · 360</button>
+        <button data-w="390" data-h="844">iPhone · 390</button>
+        <button data-w="430" data-h="932">বড় · 430</button>
+      </div>
+      <div class="seg" id="seg-mode" role="group" aria-label="লাইট / ডার্ক">
+        <button data-mode="light" aria-pressed="true">Light</button>
+        <button data-mode="dark">Dark</button>
+      </div>
+      <div class="seg" id="seg-pop" role="group" aria-label="প্রেস ইফেক্ট">
+        <button data-pop="1" aria-pressed="true">Key pop</button>
+        <button data-pop="0">No pop</button>
+        <button data-thumb="1">Thumb shade</button>
+      </div>
+    </div>
+
+    <div class="stage">
+      <div class="phone" id="phone">
+        <div class="screen" id="screen">
+          <div class="wall" aria-hidden="true"></div>
+          <div class="statusbar">
+            <span>9:41</span>
+            <span class="dots" aria-hidden="true"><i></i><i></i><i></i>
+              <span style="margin-left:4px">▮▮▮ ⌁ 87%</span></span>
+          </div>
+
+          <div class="chat" id="chat">
+            <div class="bubble">রাফি ভাই, কালকের ভয়েস নোটটা টাইপ করে ফেলেছো?
+              <span class="t">টাইপ করার জন্য শুধু লিখুন</span></div>
+            <div class="bubble me">হুম — keyboard-এর mic চেপে বলছি, AI নিজে থেকেই
+              লিখে দিচ্ছে</div>
+            <div class="bubble">গুড। নতুন ডিজাইনটা দেখতে কেমন হলো বলো তো</div>
+          </div>
+
+          <div class="compose">
+            <div class="field" id="field" contenteditable="plaintext-only"
+                 data-ph="এখানে টাইপ করুন — ami, then space…" role="textbox"
+                 aria-label="মেসেজ"></div>
+            <button class="send" id="send" title="Send">↑</button>
+          </div>
+
+          <div class="kb" id="kb" data-design="current" data-dark="0" data-pop="1"
+               data-thumb="0" role="group" aria-label="কীবোর্ড প্রিভিউ"></div>
+        </div>
+      </div>
+    </div>
+
+    <section class="notes" id="notes" aria-live="polite"></section>
+  </div>
+</div>
+
+<p class="hint">টাইপ করার জন্য এই উইন্ডোতে ক্লিক করে আসল কীবোর্ড ব্যবহার করুন —
+  <kbd>Shift</kbd> one-shot, ডাবল <kbd>Shift</kbd> caps, <kbd>Backspace</kbd> চেপে
+  ধরলে দ্রুত মুছে যাবে, <kbd>1</kbd>…<kbd>0</kbd> চাপলে row-1 এর উপরের সংখ্যাগুলো
+  হাইলাইট হবে। ডিজাইন পাল্টালে নিচের নোটে প্রতিটি টোকেনের মান ও Android-এ কী
+  বদলাতে হবে তা লেখা থাকবে।</p>
+<script>
+/* OneLiton keyboard redesign lab — layout data, rendering and interaction.
+   The key map is read straight out of KeyboardLayout.kt / KeyboardService.kt
+   so the mock behaves like the real IME. */
+(function () {
+  'use strict';
+
+  // ---- the real layout ----------------------------------------------------
+  const ROW1 = 'qwertyuiop';
+  const ROW2 = 'asdfghjkl';
+  const ROW3 = 'zxcvbnm';
+  const SUP1 = '1234567890';           // q¹ w² e³ … p⁰ (long-press types it)
+  const EDGE = 1.5;                    // shift / backspace are 1.5 keys wide
+  const SYM1 = [
+    ['1', '2', '3', '4', '5', '6', '7', '8', '9', '0'],
+    ['@', '#', '$', '_', '&', '-', '+', '(', ')', '/'],
+    ['*', '"', "'", ':', ';', '!', '?'],
+  ];
+  const SYM1_ALT = [
+    ['1', '2', '3', '4', '5', '6', '7', '8', '9', '0'],
+    ['!', '"', '#', '$', '%', '&', "'", '(', ')', '*'],
+    ['~', '^', '[', '{', '|', '}', ']'],
+  ];
+  const SYM2 = [
+    ['-', '=', '<', '>', '|', '\\', '_', '`', '~', '÷'],
+    ['[', ']', '{', '}', '^', '&', '#', '%', '×', '©'],
+    ['€', '£', '¥', '¢', '§', '¶', '°'],
+  ];
+  const SYM2_ALT = [
+    ['-', '=', '<', '>', '|', '\\', '_', '`', '~', '÷'],
+    ['[', ']', '{', '}', '^', '&', '#', '%', '×', '©'],
+    ['±', '≈', '≠', '∞', 'µ', '∆', 'Ω'],
+  ];
+
+  // A small Avro table — enough for the strip to feel alive in the demo.
+  const AVRO = {
+    ami: 'আমি', tumi: 'তুমি', tmr: 'তোমার', kemon: 'কেমন', acho: 'আছো',
+    ache: 'আছে', na: 'না', hoi: 'হয়', valo: 'ভালো', lagse: 'লাগছে',
+    kotha: 'কথা', lekha: 'লেখা', pathao: 'পাঠাও', parbo: 'পারব',
+    korte: 'করতে', khub: 'খুব', dhonnobad: 'ধন্যবাদ', shobai: 'সবাই',
+    bhai: 'ভাই', jawa: 'যাওয়া', asho: 'আসো', dekho: 'দেখো',
+    keyboard: 'কীবোর্ড', phone: 'ফোন', voice: 'ভয়েস', ai: 'এআই',
+    kalke: 'কালকে', apatoto: 'আপাতত', thik: 'ঠিক', ache2: 'আছে',
+  };
+  const EN_SUGGEST = ['the', 'and', 'for', 'but', 'with', 'that', 'this', 'you'];
+
+  // ---- the designs -------------------------------------------------------
+  const DESIGNS = [
+    {
+      id: 'current',
+      name: 'এখন যা আছে — baseline',
+      blurb: 'আসল অ্যাপের রঙ ও মাপ হুবহু (Palette.kt / KeyView.kt)। তুলনার জন্য রাখা।',
+      swatch: ['#eef1f5', '#ffffff', '#d8dee7', '#356ae6'],
+      tags: ['radius 6dp', '1px stroke', 'gap 4dp', 'row 54dp'],
+      spec: 'প্রতিটা কীতেই ১px বর্ডার + ৬dp কর্নার + ২dp মার্জিন — চারপাশের আয়তক্ষেত্রগুলোই "মেকানিক্যাল" ফিলটা তৈরি করছে।',
+      why: [
+        'বর্ডার + ছোট কর্নার + সব কী একসাথে → কীবোর্ড নয়, কী-প্যাডের মতো লাগে',
+        'row gap 4dp, তাই আঙুলের ট্র্যাক খোয়া যায়',
+        'চাপার চিহ্ন শুধু রঙ বদলে দেখানো হয়, কোনো depth/মোশন নেই',
+      ],
+      fix: ['stroke সরানো', 'কর্নার ১০–১৪dp', 'গ্যাপ ৬dp', 'টোনাল elevation / press travel'],
+      tokens: { radius: '6dp', gap: '4dp', keyH: '54dp', border: '1px', elev: 'none', press: 'color only' },
+      android: [
+        'KeyView.kt: cornerRadiusDp 6 → 12', 'KeyView.applyBackground(): setStroke(...) বাদ',
+        'KEY_MARGIN_DP 2 → 3, ROW_GAP_DP 4 → 6', 'Palette: keyPressed-এর বদলে shadow/tonal layer',
+      ],
+    },
+    {
+      id: 'aero',
+      name: 'Aero — ফ্রস্টেড গ্লাস ✓ বাছাই',
+      blurb: 'হালকা blur, translucent প্যানেল, বড় কর্নার, key-pop প্রিভিউ। iOS-এর ফিল, Android IME-এর আকার।',
+      swatch: ['#f3f5fa', 'rgba(255,255,255,.9)', '#dfe5ef', '#0a84ff'],
+      tags: ['radius 13dp', 'no border', 'gap 6dp', 'pop preview'],
+      spec: 'কীবোর্ডটা স্ক্রিনের উপর ভাসে — পেছনের চ্যাট হালকা blur, কীগুলোর উপরে ১px ইনার-হাইলাইট, নিচে নরম ছায়া।',
+      why: [
+        'বর্ডারের বদলে inset highlight + shadow → depth বোঝা যায়, লেজার-কাট নয়',
+        'প্রতিটা ট্যাপে কী বড় হয়ে pop দেখায় → "দবানো" হয়েছে প্রমাণ হয়',
+        'গ্যাপ ৬dp + ৫৮px row → আঙুল ঠিক জায়গায় বসে',
+      ],
+      fix: [
+        'SHIPPED in 2026.11.30+3 (tag 2026.11.30-aero): 13/15dp radius, pill ' +
+        'space, no stroke, 6dp gutters, 1.6dp key elevation, press dip + scale',
+        'blur বাদ: IME পেছনের অ্যাপ স্যাম্পল করতে পারে না — তাই solid panel + টোন step + 1px top rim',
+      ],
+      tokens: { radius: '13dp', gap: '6dp', keyH: '58dp', border: 'none', elev: 'sheen+shadow', press: 'scale .955 + pop' },
+      android: [
+        'RenderEffect.createBlurEffect(radius 24) — API 31+, না পেলে solid fallback',
+        'KeyView-এ GradientDrawable-এর সাথে 1dp inset highlight (linear top #ffffffb0)',
+        'PopVisibilityUtility-এর বদলে নিজে PopupWindow দিয়ে key pop',
+      ],
+    },
+    {
+      id: 'tonal',
+      name: 'Tonal — Material You',
+      blurb: 'টোনাল সারফেস, pill space/enter, M3 shape token, নেই কোনো বর্ডার। Android-এ সবচেয়ে "ঘরের" ফিল।',
+      swatch: ['#ece6f2', '#ffffff', '#ded6e9', '#6750a4'],
+      tags: ['radius 10dp', 'shape.small', 'pill space', 'M3 motion'],
+      spec: 'উঁচুতলার বদলে টোন: ফাংশন কীগুলো একটু গাঢ়, অ্যাকসেন্ট শুধু shift/enter-এ। candidate গুলো M3 chip।',
+      why: [
+        'Material 3 টোকেনে বানানো — radius 10dp (small~medium), gaps 6dp, টার্গেট 48dp+',
+        'টোনাল elevation → কীবোর্ড সিস্টেম UI-র অংশ মনে হয়, থার্ড-পার্টি প্যানেল নয়',
+        'spacebar pill + label নিচে → স্ক্যান করা সহজ',
+      ],
+      fix: ['theme-এর সাথে accent বদলায়, ব্র্যান্ড রঙ ঠিক রাখতে override লাগে'],
+      tokens: { radius: '10dp / full', gap: '6dp', keyH: '56dp', border: 'none', elev: 'tone (0.5dp)', press: 'state-layer' },
+      android: [
+        'com.google.android.material:material 1.12 → Theme.Material3.DayNight + shapeAppearance',
+        'KeyView: elevation 1dp + StateListAnimator এর বদলে ripple+tonal overlay',
+        'dynamicColor on (API 31+), fallback static seed #6750a4',
+      ],
+    },
+    {
+      id: 'ink',
+      name: 'Ink — ফ্ল্যাট, নীরব',
+      blurb: 'কোনো ছায়া নয়, কোনো কার্ড নয় — শুধু বড় অক্ষর আর অক্জিলিয়ারী হেয়ারলাইন। সবচেয়ে হালকা, সবচেয়ে ফোকাসড।',
+      swatch: ['#fbfaf8', '#ffffff', '#ece7dd', '#16150f'],
+      tags: ['borderless', 'letter only', '1px rule', '58px rows'],
+      spec: 'কীগুলোর নিজস্ব ব্যাকগ্রাউন্ড নেই — চেপে ধরলেই মৃদু টিন্ট আর নিচে ২px ইঙ্ক লাইন। প্রেস রেসপন্স শুধু তখনই দেখে।',
+      why: [
+        'দৃশ্যত কিছুই নেই → চোখ শুধু টেক্সটে থাকে, কীবোর্ড "মেকানিক্যাল" শব্দই করে না',
+        'টিন্ট + underline দুটোই রেন্ডার-সস্তা, পুরনো ফোনেও ৬০fps',
+        'ডার্ক মোডে pure black → OLED battery + anti-glare',
+      ],
+      fix: ['প্রথমবারে খালি লাগতে পারে', 'বর্ডারলেস কীতে টাইপো বেশি হতে পারে'],
+      tokens: { radius: '8dp', gap: '4dp', keyH: '58dp', border: 'none', elev: 'none', press: 'tint + underline' },
+      android: [
+        'KeyView: background = null, pressed → ValueAnimator on 12% white/black overlay',
+        'candidate strip-এ 2px bottom border on the active word',
+        'RoundedRectangleBorder বদলে plain Paint — draw-এর খরচ কমে',
+      ],
+    },
+    {
+      id: 'pillow',
+      name: 'Pillow — সফট আইল্যান্ড',
+      blurb: 'প্রতিটা row একটা নরম দীপে বসানো; কীগুলো ভেতরে borderless, চাপলে দীপে ডুবে যায়। খেলাধুলোর মতো ফিল।',
+      swatch: ['#f1ece6', '#ffffff', '#e6ddd1', '#d2622f'],
+      tags: ['island rows', 'radius 14dp', 'spring press', '2px travel'],
+      spec: 'উষ্ণ নিউট্রাল প্যালেট, স্প্রিং মোশন (cubic-bezier(.34,1.56…)), shift/ব্যাকস্পেস আইল্যান্ডের ডানদিকে বড় প্যাড।',
+      why: [
+        'row গুলো গ্রুপ হয়ে আসে → চোখ একসাথে স্ক্যান করে, দানাদার গ্রিড ভাঙে',
+        '২px travel + overshoot → প্লাস্টিক কীবোর্ডের চেয়ে নরম "ডাবা" অনুভূতি',
+        'island-এর ভেতরেই কী, বাইরে নয় → visual noise কমে',
+      ],
+      fix: ['ছোট স্ক্রিনে আইল্যান্ড padding খায় (360dp টেস্ট করা জরুরি)'],
+      tokens: { radius: '14dp', gap: '4dp inside', keyH: '54dp + 8 pad', border: 'none', elev: 'row container', press: 'travel 2px' },
+      android: [
+        'প্রতিটা row = LinearLayout, background = 20dp radius inset shape',
+        'KeyView: SpringAnimation(stiffness 900, damping .55) on press',
+        'KEY_MARGIN_DP 2 → 0 (gap আইল্যান্ড padding থেকে আসবে)',
+      ],
+    },
+    {
+      id: 'carbon',
+      name: 'Carbon — প্রিসিশন, মেশিন নয়',
+      blurb: 'যে engineering ফিলটা আছে সেটা রেখেই প্রিমিয়াম: ম্যাট সারফেস, হেয়ারলাইন টপ-লাইট, নীল LED accent।',
+      swatch: ['#16181d', '#22262e', '#2b3140', '#5b8cff'],
+      tags: ['gradient key', 'hairline', '6px glow', 'dark first'],
+      spec: 'প্রতিটা কীতে ১px হেয়ারলাইন নয় — শুধু উপরের edge-টায় আলো। প্রেসে নীল গ্লো + ১px ডুব, spacebar-এ সূক্ষ্ম ইন্ডিকেটর।',
+      why: [
+        "টেক-ফিল থাকে, কিন্তু 'কী-প্যাড' ফিলটা আসে না — কারণ বর্ডার বরং আলো",
+        'ডার্ক-ফার্স্ট: রাতে ভাইব্রেট+গ্লো দুটোই মৃদু',
+        'হেয়ারলাইন টপ-এজ ১px = অ্যাপল-জাতীয় ফিনিশ, নন-পিক্সেলি বর্ডার নয়',
+      ],
+      fix: ['হালকা মোডে কনট্রাস্ট মেপে নিতে হবে (WCAG 4.5:1)'],
+      tokens: { radius: '11dp', gap: '5dp', keyH: '56dp', border: 'top edge only', elev: 'gradient + glow', press: '1px + glow' },
+      android: [
+        'LayerDrawable: 1px white@7% top line over vertical gradient',
+        'Palette-এ keyBorder-এর বদলে keyTopLight (0x12FFFFFF)',
+        'press → 4dp blue glow (setShadowLayer) + 1px translateY',
+      ],
+    },
+  ];
+
+  // ---- state --------------------------------------------------------------
+  const state = {
+    design: 'aero',
+    dark: false,
+    pop: true,
+    thumb: false,
+    page: 'letters',
+    alt: false,
+    lang: 'en',
+    shift: 'off',          // off | one | caps   (KeyboardLayout.ShiftMode)
+    text: '',
+    comp: '',
+    recording: false,
+    aiTimer: 0,
+  };
+
+  const kb = document.getElementById('kb');
+  const picker = document.getElementById('picker');
+  const notes = document.getElementById('notes');
+  const field = document.getElementById('field');
+  const chat = document.getElementById('chat');
+  const pop = document.createElement('div');
+  pop.className = 'pop';
+
+  // ---- picker -------------------------------------------------------------
+  DESIGNS.forEach((d, i) => {
+    const b = document.createElement('button');
+    b.className = 'opt';
+    b.type = 'button';
+    b.setAttribute('aria-pressed', String(d.id === state.design));
+    b.dataset.design = d.id;
+    b.innerHTML =
+      '<div class="top"><span class="idx">' + (i === 0 ? '00' : String(i).padStart(2, '0')) +
+      '</span><span class="name">' + d.name + '</span><span class="sw">' +
+      d.swatch.map((c) => '<i style="background:' + c + '"></i>').join('') +
+      '</span></div><p>' + d.blurb + '</p><div class="tags">' +
+      d.tags.map((t) => '<b>' + t + '</b>').join('') +
+      '</div><div class="spec">' + d.spec + '</div>';
+    b.addEventListener('click', () => {
+      state.design = d.id;
+      [].forEach.call(picker.children, (el) =>
+        el.setAttribute('aria-pressed', String(el.dataset.design === d.id)));
+      render();
+    });
+    picker.appendChild(b);
+  });
+
+  // ---- keyboard build -----------------------------------------------------
+  function isShifted() { return state.shift !== 'off'; }
+  function keyLabel(ch) {
+    return isShifted() && /^[a-z]$/.test(ch) ? ch.toUpperCase() : ch;
+  }
+
+  function letterKey(ch, sup) {
+    return {
+      ch: ch, w: 1, sup: sup || null, act: { t: 'letter', v: ch },
+    };
+  }
+
+  function rowsFor() {
+    const rows = [];
+    if (state.page === 'letters') {
+      const r1 = [];
+      for (let i = 0; i < ROW1.length; i++) r1.push(letterKey(ROW1[i], SUP1[i]));
+      rows.push(r1);
+      const r2 = [{ w: 0.5, spacer: true }];
+      ROW2.split('').forEach((c) => r2.push(letterKey(c)));
+      r2.push({ w: 0.5, spacer: true });
+      rows.push(r2);
+      rows.push([
+        { w: EDGE, fn: true, lbl: '⇧', act: { t: 'shift' }, role: 'shift', cls: isShifted() ? 'on' : '' },
+        ...ROW3.split('').map((c) => letterKey(c)),
+        { w: EDGE, fn: true, lbl: '⌫', act: { t: 'back' } },
+      ]);
+      rows.push([
+        { w: 1.3, fn: true, wide: true, lbl: '?123', act: { t: 'page', v: 'sym1' } },
+        { w: 1, fn: true, wide: true, lbl: '☺', act: { t: 'emoji' } },
+        { w: 1, fn: true, wide: true, lbl: '🌐', act: { t: 'lang' } },
+        { w: 3, space: true, lbl: state.lang === 'bn' ? 'বাংলা' : 'English', act: { t: 'space' } },
+        { w: 1, fn: true, wide: true, lbl: state.lang === 'bn' ? '।' : '.', big: true, act: { t: 'insert', v: state.lang === 'bn' ? '।' : '.' } },
+        { w: EDGE, accent: true, wide: true, lbl: '⏎', act: { t: 'enter' } },
+      ]);
+    } else {
+      const table = state.page === 'sym2'
+        ? (state.alt ? SYM2_ALT : SYM2)
+        : (state.alt ? SYM1_ALT : SYM1);
+      rows.push(table[0].map((c) => ({ w: 1, act: { t: 'insert', v: c }, lbl: c })));
+      rows.push(table[1].map((c) => ({ w: 1, act: { t: 'insert', v: c }, lbl: c })));
+      rows.push([
+        {
+          w: 1.6, fn: true, wide: true, lbl: '=<\\', cls: state.alt ? 'on' : '',
+          act: { t: 'alt' },
+        },
+        ...table[2].map((c) => ({ w: 1, act: { t: 'insert', v: c }, lbl: c })),
+        { w: EDGE, fn: true, lbl: '⌫', act: { t: 'back' } },
+      ]);
+      rows.push([
+        { w: 1.3, fn: true, wide: true, lbl: 'ABC', act: { t: 'page', v: 'letters' } },
+        { w: 1, fn: true, wide: true, lbl: ',', big: true, act: { t: 'insert', v: ',' } },
+        {
+          w: 1, fn: true, wide: true, bold: true,
+          lbl: state.page === 'sym1' ? '1234' : '?123',
+          act: { t: 'page', v: state.page === 'sym1' ? 'sym2' : 'sym1' },
+        },
+        { w: 3, space: true, lbl: state.lang === 'bn' ? 'বাংলা' : 'English', act: { t: 'space' } },
+        { w: 1, fn: true, wide: true, lbl: '.', big: true, act: { t: 'insert', v: '.' } },
+        { w: EDGE, accent: true, wide: true, lbl: '⏎', act: { t: 'enter' } },
+      ]);
+    }
+    return rows;
+  }
+
+  function toolbarEl() {
+    const t = document.createElement('div');
+    t.className = 'toolbar';
+    const stat = document.createElement('div');
+    stat.className = 'tstat';
+    stat.innerHTML = aiStatusHtml();
+    t.appendChild(stat);
+    const mic = document.createElement('button');
+    mic.className = 'tbtn' + (state.recording ? ' hot' : '');
+    mic.innerHTML = state.recording ? '<span class="rec"></span>' : '🎙';
+    mic.title = 'ভয়েস (AI dictation)';
+    mic.addEventListener('click', toggleRec);
+    const gear = document.createElement('button');
+    gear.className = 'tbtn';
+    gear.innerHTML = '⚙';
+    gear.title = 'AI chain সেটিংস';
+    gear.addEventListener('click', () => toast('এখানে AI chain + failover স্ক্রিন খুলবে'));
+    const more = document.createElement('button');
+    more.className = 'tbtn';
+    more.innerHTML = '⋯';
+    more.title = 'টার্বো/হ্যান্ড মোড';
+    t.appendChild(more);
+    t.appendChild(mic);
+    t.appendChild(gear);
+    return t;
+  }
+
+  function aiStatusHtml() {
+    if (state.aiLine) return state.aiLine;
+    return '<b>Ready</b> — 2 AIs ✓ (auto-switch)';
+  }
+
+  function candsEl() {
+    const c = document.createElement('div');
+    c.className = 'cands';
+    const list = state.comp ? avroSuggest(state.comp) : [];
+    if (!list.length && !state.comp && state.text) {
+      const last = (state.text.match(/[A-Za-z]{2,}$/) || [''])[0];
+      if (last) EN_SUGGEST.filter((w) => w.startsWith(last.toLowerCase())).slice(0, 3)
+        .forEach((w) => c.appendChild(cand(w, false)));
+    }
+    if (state.comp) {
+      const chip = cand(state.comp + ' ⌄', false);
+      chip.classList.add('x');
+      c.appendChild(chip);
+      list.slice(0, 3).forEach((w, i) => c.appendChild(cand(w, i === 0)));
+    }
+    if (!c.children.length) {
+      const h = document.createElement('span');
+      h.className = 'cand';
+      h.style.opacity = '.55';
+      h.textContent = state.lang === 'bn'
+        ? 'অ্যাভ্রো · row-1 এর সংখ্যা পেতে কী চেপে ধরুন'
+        : 'Type · long-press a top-row key for its number';
+      c.appendChild(h);
+    }
+    return c;
+  }
+  function cand(text, act) {
+    const b = document.createElement('button');
+    b.className = 'cand' + (act ? ' act' : '');
+    b.textContent = text;
+    b.addEventListener('click', () => {
+      if (state.comp) commitComp(text.replace(/ ⌄$/, ''));
+    });
+    return b;
+  }
+  function avroSuggest(buf) {
+    const out = [];
+    const keys = Object.keys(AVRO);
+    keys.forEach((k) => {
+      if (k.startsWith(buf)) out.push(AVRO[k]);
+    });
+    if (buf.length >= 2) {
+      keys.forEach((k) => {
+        if (!k.startsWith(buf) && k.indexOf(buf) > 0) out.push(AVRO[k]);
+      });
+    }
+    return out.filter((v, i) => out.indexOf(v) === i);
+  }
+
+  // ---- render -------------------------------------------------------------
+  function render() {
+    kb.dataset.design = state.design;
+    kb.dataset.dark = state.dark ? '1' : '0';
+    kb.dataset.pop = state.pop ? '1' : '0';
+    kb.dataset.thumb = state.thumb ? '1' : '0';
+    kb.innerHTML = '';
+    kb.appendChild(toolbarEl());
+    kb.appendChild(candsEl());
+    const rows = rowsFor();
+    const island = state.design === 'pillow';
+    rows.forEach((row, ri) => {
+      const r = document.createElement('div');
+      r.className = 'row' + (ri === rows.length - 1 ? ' bottom' : '') +
+        (island ? ' island' : '');
+      row.forEach((k) => r.appendChild(keyEl(k)));
+      kb.appendChild(r);
+    });
+    kb.appendChild(pop);
+    renderField();
+    renderNotes();
+  }
+
+  function keyEl(k) {
+    if (k.spacer) {
+      const s = document.createElement('div');
+      s.style.flex = (k.w || 1) + ' 1 0';
+      return s;
+    }
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.style.setProperty('--w', k.w || 1);
+    b.className = 'key' + (k.fn ? ' fn' : '') + (k.wide ? ' wide' : '') +
+      (k.space ? ' space' : '') + (k.accent ? ' accent' : '') + (k.cls ? ' ' + k.cls : '');
+    const main = document.createElement('span');
+    main.className = 'lbl';
+    main.textContent = k.lbl != null ? k.lbl : keyLabel(k.ch);
+    if (k.big) main.style.fontSize = '1.35em';
+    if (k.bold) main.style.fontWeight = '700';
+    b.appendChild(main);
+    if (k.sup) {
+      const s = document.createElement('span');
+      s.className = 'sup';
+      s.textContent = k.sup;
+      b.appendChild(s);
+    }
+    if (k.role) b.dataset.role = k.role;
+    b.dataset.ch = k.ch || '';
+    b.dataset.act = JSON.stringify(k.act || {});
+    b.dataset.sup = k.sup || '';
+    wire(b);
+    return b;
+  }
+
+  // ---- interaction --------------------------------------------------------
+  let holdTimer = 0, repeatTimer = 0;
+  function wire(b) {
+    b.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      b.classList.add('down');
+      b._long = false;
+      const act = JSON.parse(b.dataset.act || '{}');
+      const sup = b.dataset.sup;
+      clearTimeout(holdTimer);
+      clearInterval(repeatTimer);
+      if (sup) {
+        // long-press a top-row letter → its number (README's q¹…p⁰)
+        showPop(b, sup);
+        holdTimer = setTimeout(() => {
+          b._long = true;
+          haptic(14);
+          insert(sup);
+        }, 380);
+      } else if (act.t === 'back') {
+        holdTimer = setTimeout(() => {
+          b._long = true;
+          repeatTimer = setInterval(() => doAct(act), 55);
+        }, 380);
+      } else {
+        showPop(b, b.querySelector('.lbl').textContent);
+      }
+      haptic(6);
+    });
+    const release = () => {
+      b.classList.remove('down');
+      clearTimeout(holdTimer);
+      clearInterval(repeatTimer);
+      hidePop();
+    };
+    ['pointerup', 'pointerleave', 'pointercancel'].forEach((t) =>
+      b.addEventListener(t, release));
+    // the action itself lives on `click`: real taps, mouse, Enter and Space,
+    // and programmatic clicks all end up here exactly once.
+    b.addEventListener('click', () => {
+      const long = b._long;
+      b._long = false;
+      if (long) return;             // already handled by the hold
+      doAct(JSON.parse(b.dataset.act || '{}'));
+    });
+  }
+
+  function showPop(b, text, sub) {
+    if (!state.pop || !text) return;
+    if (/^[⇧⌫⏎🎙⚙⋯☺🌐]$/.test(text)) return;
+    const kr = b.getBoundingClientRect(), pr = kb.getBoundingClientRect();
+    pop.textContent = text;
+    pop.style.left = (kr.left - pr.left + kr.width / 2) + 'px';
+    pop.style.top = (kr.top - pr.top - 6) + 'px';
+    pop.classList.add('show');
+  }
+  function hidePop() { pop.classList.remove('show'); }
+
+  let lastShiftTap = 0;
+  function doAct(act) {
+    switch (act.t) {
+      case 'letter':
+        typeLetter(act.v);
+        break;
+      case 'insert':
+        commitComp();
+        insert(act.v);
+        break;
+      case 'space':
+        if (state.comp) commitComp();
+        else insert(' ');
+        break;
+      case 'back':
+        if (state.comp) { state.comp = state.comp.slice(0, -1); renderField(); renderCands(); }
+        else { state.text = state.text.slice(0, -1); renderField(); renderCands(); }
+        break;
+      case 'enter':
+        commitComp();
+        send();
+        break;
+      case 'shift': {
+        const now = Date.now();
+        // KeyboardLayout.nextShiftTap: double tap within 400ms → caps lock
+        if (now - lastShiftTap < 400) state.shift = state.shift === 'caps' ? 'off' : 'caps';
+        else state.shift = state.shift === 'caps' ? 'off' : 'one';
+        lastShiftTap = now;
+        syncShiftVisual();
+        break;
+      }
+      case 'page':
+        commitComp();
+        state.page = act.v;
+        state.alt = false;
+        render();
+        break;
+      case 'alt':
+        state.alt = !state.alt;
+        render();
+        break;
+      case 'lang':
+        state.lang = state.lang === 'en' ? 'bn' : 'en';
+        state.comp = '';
+        render();
+        break;
+      case 'emoji':
+        toast('ইমোজি পেজ — আসল অ্যাপেও এখনো তৈরি হয়নি (README তেও তাই লেখা)');
+        break;
+    }
+  }
+
+  function typeLetter(ch) {
+    if (state.lang === 'bn') {
+      state.comp += ch;
+      if (state.shift === 'one') state.shift = 'off';
+      renderField();
+      renderCands();
+      refreshShiftOnly();
+    } else {
+      commitComp();
+      insert(isShifted() ? ch.toUpperCase() : ch);
+      if (state.shift === 'one') { state.shift = 'off'; refreshShiftOnly(); }
+    }
+  }
+
+  function insert(t) { state.text += t; renderField(); renderCands(); }
+  function commitComp(force) {
+    if (!state.comp) return;
+    const best = force || (avroSuggest(state.comp)[0] || state.comp);
+    state.text += best;
+    state.comp = '';
+    renderField();
+    renderCands();
+  }
+
+  function renderField() {
+    const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;');
+    field.innerHTML = esc(state.text) +
+      (state.comp ? '<span class="comp">' + esc(state.comp) + '</span>' : '');
+  }
+  function renderCands() {
+    const old = kb.querySelector('.cands');
+    if (old) old.replaceWith(candsEl());
+  }
+  /** Only the shift key and the letter legends change — no re-render. */
+  function syncShiftVisual() {
+    const shift = kb.querySelector('[data-role="shift"]');
+    if (shift) {
+      shift.classList.toggle('on', isShifted());
+      const glyph = state.shift === 'caps' ? '⇪' : '⇧';
+      const lbl = shift.querySelector('.lbl');
+      if (lbl) lbl.textContent = glyph;
+    }
+    kb.querySelectorAll('.key').forEach((b) => {
+      const ch = b.dataset.ch;
+      if (!ch) return;
+      const lbl = b.querySelector('.lbl');
+      if (lbl) lbl.textContent = keyLabel(ch);
+    });
+  }
+  function refreshShiftOnly() { syncShiftVisual(); }
+
+  function send() {
+    const t = (state.text + (state.comp ? state.comp : '')).trim();
+    if (!t) return;
+    const b = document.createElement('div');
+    b.className = 'bubble me';
+    b.textContent = t;
+    const s = document.createElement('span');
+    s.className = 't';
+    s.textContent = 'sent';
+    b.appendChild(s);
+    chat.appendChild(b);
+    chat.scrollTop = chat.scrollHeight;
+    state.text = '';
+    state.comp = '';
+    renderField();
+    renderCands();
+  }
+
+  // ---- voice / AI chain demo ---------------------------------------------
+  function toggleRec() {
+    if (state.recording) {
+      state.recording = false;
+      clearTimeout(state.aiTimer);
+      state.aiLine = null;
+      render();
+      return;
+    }
+    state.recording = true;
+    render();
+    const seq = [
+      ['<b>Transcribing…</b> AI 1/3 · gemini-3.1-flash-lite', 1500],
+      ['<b>Transcribing…</b> AI 2/3 · gpt-4o-mini', 1400],
+      ['<b>Switched to gpt-4o-mini ✓</b> (gemini failed)', 1700],
+    ];
+    let i = 0;
+    const step = () => {
+      if (i < seq.length) {
+        state.aiLine = seq[i][0];
+        const t = kb.querySelector('.tstat');
+        if (t) t.innerHTML = state.aiLine;
+        const mic = kb.querySelectorAll('.tbtn')[1];
+        if (mic && i === 2) mic.classList.add('hot');
+        i++;
+        state.aiTimer = setTimeout(step, seq[i - 1][1]);
+      } else {
+        state.recording = false;
+        state.aiLine = null;
+        const line = 'ami kemon achi lekha hoyeche';
+        state.lang = 'bn';
+        line.split('').forEach((c) => {
+          if (c === ' ') commitComp(); else state.comp += c;
+        });
+        commitComp('আমি কেমন আছি');
+        state.text = 'আমি কেমন আছি — লেখা হয়েছে';
+        state.comp = '';
+        render();
+      }
+    };
+    step();
+  }
+
+  // ---- notes panel --------------------------------------------------------
+  function renderNotes() {
+    const d = DESIGNS.find((x) => x.id === state.design);
+    const tok = Object.keys(d.tokens)
+      .map((k) => '<tr><td>' + k + '</td><td>' + d.tokens[k] + '</td></tr>').join('');
+    notes.innerHTML =
+      '<h3>' + d.name + ' <em>· ' + d.tags.join(' · ') + '</em></h3>' +
+      '<div class="row2">' +
+      d.fix.map((f) => '<code>' + f + '</code>').join('') + '</div>' +
+      '<ul>' + d.why.map((w) => '<li class="good">' + w + '</li>').join('') +
+      '</ul>' +
+      '<table class="tokens">' + tok + '</table>' +
+      '<p style="margin:10px 0 0;color:#8d97ab">Android-এ পোর্ট: ' +
+      d.android.map((a) => '<span class="warn">▸ ' + a + '</span>').join(' ') + '</p>';
+  }
+
+  // ---- toast --------------------------------------------------------------
+  let toastEl = null, toastTimer = 0;
+  function toast(msg) {
+    if (!toastEl) {
+      toastEl = document.createElement('div');
+      toastEl.style.cssText = 'position:absolute;left:50%;bottom:calc(100% + 10px);' +
+        'transform:translateX(-50%);background:#0b0d12ee;color:#e9eef8;font-size:11.5px;' +
+        'padding:7px 12px;border-radius:10px;white-space:nowrap;z-index:40;box-shadow:0 8px 24px #0008';
+      document.getElementById('screen').appendChild(toastEl);
+    }
+    toastEl.textContent = msg;
+    toastEl.style.opacity = '1';
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { toastEl.style.opacity = '0'; }, 1900);
+  }
+  function haptic(ms) { if (navigator.vibrate) { try { navigator.vibrate(ms); } catch (e) {} } }
+
+  // ---- stage controls -----------------------------------------------------
+  const phone = document.getElementById('phone');
+  bindSeg('seg-screen', (b) => {
+    phone.style.setProperty('--pw', b.dataset.w + 'px');
+    phone.style.setProperty('--ph', b.dataset.h + 'px');
+  });
+  bindSeg('seg-mode', (b) => { state.dark = b.dataset.mode === 'dark'; render(); });
+  bindSeg('seg-pop', (b) => {
+    if (b.dataset.pop) state.pop = b.dataset.pop === '1';
+    if (b.dataset.thumb !== undefined) state.thumb = !state.thumb;
+    render();
+  });
+  function bindSeg(id, fn) {
+    const seg = document.getElementById(id);
+    seg.addEventListener('click', (e) => {
+      const b = e.target.closest('button');
+      if (!b) return;
+      [].forEach.call(seg.children, (x) => x.setAttribute('aria-pressed', String(x === b)));
+      fn(b);
+    });
+  }
+
+  // ---- physical keyboard --------------------------------------------------
+  const MAP = {};
+  function buildMap() {
+    ROW1.split('').forEach((c, i) => { MAP[c] = { t: 'letter', v: c }; });
+    ROW2.split('').forEach((c) => { MAP[c] = { t: 'letter', v: c }; });
+    ROW3.split('').forEach((c) => { MAP[c] = { t: 'letter', v: c }; });
+    '1234567890'.split('').forEach((c) => { MAP[c] = { t: 'insert', v: c }; });
+    ' -.,;:!?@#%&()/*\'"'.split('').forEach((c) => { MAP[c] = { t: 'insert', v: c }; });
+  }
+  buildMap();
+
+  document.addEventListener('keydown', (e) => {
+    const onKey = e.target && e.target.classList && e.target.classList.contains('key');
+    if (e.target === field) e.preventDefault();
+    if (onKey && (e.key === 'Enter' || e.key === ' ')) return;  // native click fires
+    if (e.key === 'Shift') { doAct({ t: 'shift' }); flash('⇧'); return; }
+    if (e.key === 'Backspace') { doAct({ t: 'back' }); return; }
+    if (e.key === 'Enter') { doAct({ t: 'enter' }); return; }
+    if (e.key === 'Escape') { state.comp = ''; render(); return; }
+    if (e.key === ' ') { doAct({ t: 'space' }); flash('space'); return; }
+    const k = e.key.length === 1 ? e.key.toLowerCase() : null;
+    if (!k) return;
+    const act = MAP[k];
+    if (act) { doAct(act); flash(/^[a-z]$/.test(k) ? (isShifted() ? k.toUpperCase() : k) : k); }
+  });
+  function flash(lbl) {
+    const keys = kb.querySelectorAll('.key');
+    for (const b of keys) {
+      const t = b.querySelector('.lbl');
+      if (t && t.textContent === lbl) {
+        b.classList.add('down');
+        setTimeout(() => b.classList.remove('down'), 110);
+        return;
+      }
+    }
+  }
+
+  document.getElementById('send').addEventListener('click', () => { commitComp(); send(); });
+  // ---- a finding worth deciding on while the design is being picked ------
+  // KeyboardLayout.nextShiftTap (the timing variant, used by the IME) never
+  // leaves CAPS_LOCK while taps stay inside the 400ms window: the double-tap
+  // branch wins over the "caps -> off" transition. The tap-count variant right
+  // above it does cycle OFF → ONE_SHOT → CAPS → OFF. This lab follows the
+  // timing variant so you can feel it: three fast taps on ⇧ stay locked.
+  // Suggested rule: upgrade to caps only when a fresh tap would have been a
+  // one-shot, i.e. doubleTap && mode !== CAPS_LOCK ? CAPS : nextShiftTap(mode).
+  window.addEventListener('resize', hidePop);
+  render();
+})();
+</script>
+</body>
+</html>

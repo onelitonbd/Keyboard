@@ -2,13 +2,17 @@
 <input-method xmlns:android="http://schemas.android.com/apk/res/android"
     android:settingsActivity="com.example.keyboard.MainActivity">
 
-    <!-- Kept deliberately minimal for maximum OS-version compatibility:
-         - android:subtypeId must be an INTEGER on SDK 35+ (attr format
-           changed from string to int) — omitting it makes the framework
-           derive a stable ID from locale + mode.
-         - android:imeSubtypeMode is omitted too (its attr format differs
-           across OS versions); the default mode works for a keyboard. -->
+    <!-- Input-method subtypes use imeSubtypeLocale (subtypeLocale belongs to
+         spell checkers) and an explicit keyboard mode. Omitting subtypeId lets
+         Android derive one from the locale and mode. -->
     <subtype
         android:label="@string/ime_subtype_label"
-        android:subtypeLocale="en" />
+        android:imeSubtypeLocale="en"
+        android:imeSubtypeMode="keyboard"
+        android:imeSubtypeExtraValue="EnabledWhenDefaultIsNotAsciiCapable"
+        android:isAsciiCapable="true" />
+    <subtype
+        android:label="@string/ime_subtype_bangla"
+        android:imeSubtypeLocale="bn_BD"
+        android:imeSubtypeMode="keyboard" />
 </input-method>

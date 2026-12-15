@@ -1,7 +1,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <!-- Voice dictation: record the microphone, then send the audio to the
-         user's own Gemini API key (BYOK). -->
+         user's own AI keys (BYOK), with an automatic failover chain. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.INTERNET" />
 
@@ -27,12 +27,12 @@
             </intent-filter>
         </activity>
 
-        <!-- Native key/model setup screen for voice dictation (BYOK),
-             launched from the keyboard (hold the mic). Same package +
-             process as the IME, so what it saves is exactly what the
-             keyboard reads. -->
+        <!-- Native setup screen for voice dictation (BYOK): the AI chain and
+             its failover rules, launched from the keyboard (the gear, or hold
+             the mic). Same package + process as the IME, so what it saves is
+             exactly what the keyboard reads. -->
         <activity
-            android:name=".GeminiSettingsActivity"
+            android:name=".AiSettingsActivity"
             android:exported="false"
             android:theme="@style/NormalTheme"
             android:windowSoftInputMode="adjustResize" />
